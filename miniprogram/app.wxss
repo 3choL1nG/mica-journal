@@ -1,0 +1,4 @@
+page{background:#f7ebd8;color:#292c1a;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-size:28rpx}
+button,input,textarea{font-family:inherit}
+button{margin:0;padding:0;box-sizing:border-box;text-align:center;font-size:inherit;color:inherit}
+button::after{border:0}

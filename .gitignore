@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+data/
+backups/
+node_modules/
+.DS_Store
+miniprogram/project.config.json
+miniprogram/project.private.config.json
+miniprogram/runtime.js
+*.sqlite
+*.sqlite-*
+*.pem
+*.key
+.envrc

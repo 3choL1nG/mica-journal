@@ -1,0 +1,12 @@
+{
+  "pages": ["pages/journal/index"],
+  "window": {
+    "navigationBarTitleText": "喂喝奶茶吗",
+    "navigationBarBackgroundColor": "#f7ebd8",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f7ebd8",
+    "enablePullDownRefresh": true
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

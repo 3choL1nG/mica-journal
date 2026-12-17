@@ -1,0 +1,8 @@
+function t(words, label) {
+  var result = words && words[label];
+  return typeof result === 'string' ? result : label;
+}
+function reminder(words, clock) {
+  return clock ? t(words, '每日 {time} · 北京时间').replace('{time}', clock) : t(words, '未设置日常提醒');
+}
+module.exports = { reminder: reminder, t: t };

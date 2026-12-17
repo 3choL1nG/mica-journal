@@ -1,0 +1,19 @@
+{
+  "name": "mica-journal",
+  "version": "0.28.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.16.0 || >=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test",
+    "member": "node --env-file-if-exists=.env scripts/admin.js member",
+    "ops": "node --env-file-if-exists=.env scripts/admin.js",
+    "mini:configure": "node --env-file-if-exists=.env scripts/configure-mini.js",
+    "reminders:send": "node --env-file-if-exists=.env scripts/reminders.js",
+    "demo": "node scripts/demo.js"
+  },
+  "license": "GPL-3.0-only"
+}
