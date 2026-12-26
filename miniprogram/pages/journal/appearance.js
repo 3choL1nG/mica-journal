@@ -10,17 +10,13 @@ module.exports = {
       frontColor: night ? '#ffffff' : '#000000',
       backgroundColor: themeValues({ accent: preferences?.accent }, 'app', night ? 'night' : 'paper').ground
     });
-    this.setData({ theme });
-    const path = theme.background;
-    if (!path || typeof wx.downloadFile !== 'function') {
-      this.themeBackgroundPath = '';
-      this.setData({ themeBackground: '' });
-      return;
-    }
-    if (this.themeBackgroundPath === path) return;
+    const path = typeof wx.downloadFile === 'function' ? theme.background : '';
+    const changed = path !== this.themeBackgroundPath;
+    this.setData({ theme, ...(changed && this.data.themeBackground ? { themeBackground: '' } : {}) });
+    if (!changed) return;
     this.themeBackgroundPath = path;
+    if (!path) return;
     const owner = this.data.user?.id;
-    this.setData({ themeBackground: '' });
     return this.client.download(path).then((source) => {
       if (this.data.user?.id === owner && this.themeBackgroundPath === path) this.setData({ themeBackground: source });
     }).catch(() => {

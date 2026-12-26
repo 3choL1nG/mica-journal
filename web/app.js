@@ -305,12 +305,32 @@ function announce(message, kind = 'ok', options = {}) {
   node.onpointercancel = endDrag;
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+const authSignal = 'mica:session-change:' + appBase;
+let leaving = false;
+function announceAccount(member = '') {
+  try { localStorage.setItem(authSignal, JSON.stringify({ member, nonce: crypto.randomUUID() })); }
+  catch { /* The member precondition also covers blocked storage. */ }
+}
+function closeStaleSession(reason) {
+  if (leaving || !state.session) return;
+  if (state.form && !state.form.busy) rememberDraft();
+  leaveSession(reason);
+}
+window.addEventListener('storage', (event) => {
+  if (event.key !== authSignal || !state.session) return;
+  let member;
+  try { member = JSON.parse(event.newValue)?.member; } catch { return; }
+  if (member !== state.session.user.id) closeStaleSession('changed');
+});
+
+async function api(path, { method = 'GET', body, expectedMember = state.session?.user.id } = {}) {
+  if (leaving) throw new Error(t('账号已切换，请重新操作'));
   let response;
   try {
     response = await fetch(appBase + '/api' + path, {
       method, cache: 'no-store', signal: AbortSignal.timeout(8000),
-      headers: { 'Accept-Language': getLanguage(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { 'Accept-Language': getLanguage(),
+        ...(expectedMember ? { 'X-Mica-Member': expectedMember } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
   } catch {
@@ -318,6 +338,8 @@ async function api(path, { method = 'GET', body } = {}) {
   }
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 409 && payload.code === 'MEMBER_CHANGED') closeStaleSession('changed');
+  if (response.status === 401 && expectedMember) closeStaleSession('expired');
   if (!response.ok) throw Object.assign(new Error(payload.message || t('操作失败，请稍后重试。')), {
     status: response.status, payload
   });
@@ -348,6 +370,9 @@ function loginError(message, rejectedCredentials = false) {
   }
 }
 function leaveSession(reason) {
+  if (leaving) return;
+  leaving = true;
+  document.body.inert = true;
   // A new document also drops outstanding views, private image URLs and in-flight requests.
   const destination = new URL(location.href);
   destination.searchParams.set('session-ended', reason);
@@ -385,19 +410,18 @@ function signedOut(error = '') {
 }
 
 function handle(error, id) {
-  if (error.status === 401 && state.session) {
-    if (state.form) rememberDraft();
-    state.session = null;
-    leaveSession('expired');
-  } else {
-    report(id, error.message);
-  }
+  if (error.status === 401 && state.session) closeStaleSession('expired');
+  else if (!leaving) report(id, error.message);
 }
 
-async function start(interactive = false) {
+async function start(interactive = false, expectedMember) {
+  if (!interactive && new URL(location.href).searchParams.get('session-ended') === 'changed') {
+    return signedOut(t('账号已切换，请重新操作'));
+  }
   let session;
   try {
-    session = await api('/session');
+    session = await api('/session?include=month', { expectedMember });
+    if (expectedMember && session.user.id !== expectedMember) throw new Error(t('账号已切换，请重新操作'));
   } catch (error) {
     if (interactive) throw error;
     return signedOut(error.status === 401 ? '' : error.message);
@@ -423,7 +447,9 @@ async function start(interactive = false) {
     receipt.hidden = false;
     element('title').focus({ preventScroll: true });
   }
-  await loadMonth();
+  const initial = session.month;
+  delete session.month;
+  await loadMonth(initial);
 }
 
 loginEye.onclick = () => setPasswordVisibility(loginPassword.type === 'password');
@@ -442,10 +468,11 @@ loginForm.addEventListener('submit', async (event) => {
   report('login-status');
   let rejectedCredentials = false;
   try {
-    await api('/login', { method: 'POST', body });
+    const { user } = await api('/login', { method: 'POST', body });
+    announceAccount(user.id);
     loginPassword.value = '';
     setPasswordVisibility(false);
-    await start(true);
+    await start(true, user.id);
     loginForm.reset();
   } catch (error) {
     rejectedCredentials = error.status === 401;
@@ -507,7 +534,18 @@ function personFilters(animate = false, control = peopleControl, scope = state.p
   movePeoplePill(control, animate);
 }
 
-async function loadMonth() {
+let queuedEntry = false;
+function startCalendarEntry() {
+  if (!state.session || leaving) return;
+  if (state.monthResult?.month !== state.month || state.renderedPerson !== state.person) {
+    queuedEntry = true;
+    if (!element('refresh').disabled) void loadMonth();
+    return;
+  }
+  requestNewEntry(selectedEntryDate());
+}
+
+async function loadMonth(initial) {
   if (!state.session) return;
   const request = ++state.monthRequest;
   const month = state.month;
@@ -516,7 +554,7 @@ async function loadMonth() {
   const refresh = element('refresh');
   refresh.disabled = true;
   element('calendar').setAttribute('aria-busy', 'true');
-  const filtering = Boolean(state.monthResult && person !== state.renderedPerson);
+  const filtering = Boolean(state.monthResult && (person !== state.renderedPerson || state.monthResult.month !== month));
   for (const region of [element('calendar'), element('entries')]) {
     region.inert = filtering;
     region.classList.toggle('filtering', filtering);
@@ -524,7 +562,8 @@ async function loadMonth() {
   if (filtering) element('day-week').textContent = t('正在筛选…');
   report('page-error');
   try {
-    const result = await api('/month?' + new URLSearchParams({ month, person }));
+    const result = initial?.month === month ? { ...initial, preferences: previousPreferences } :
+      await api('/month?' + new URLSearchParams({ month, person }));
     if (state.monthRequest !== request || !state.session) return;
     state.session.today = result.today;
     if (result.preferences && state.session.preferences === previousPreferences) {
@@ -551,7 +590,10 @@ async function loadMonth() {
     }
   } catch (error) {
     if (state.monthRequest !== request) return;
+    queuedEntry = false;
     if (state.monthResult) {
+      const selected = calendar.querySelector('[aria-pressed=true][data-date]');
+      if (selected) state.day = selected.dataset.date;
       state.month = state.monthResult.month;
       state.person = state.renderedPerson;
       personFilters(true);
@@ -566,6 +608,10 @@ async function loadMonth() {
         region.classList.remove('filtering');
       }
       element('calendar').removeAttribute('aria-busy');
+      if (queuedEntry) {
+        queuedEntry = false;
+        if (!document.querySelector('dialog[open]')) startCalendarEntry();
+      }
     }
   }
 }
@@ -751,8 +797,16 @@ calendar.addEventListener('keydown', (event) => {
   next.tabIndex = 0;
   next.focus();
 });
-element('add-day').onclick = element('add-selected').onclick = () => openForm(null, state.day);
+element('add-day').onclick = element('add-selected').onclick = startCalendarEntry;
 const addButton = element('add');
+const addHome = addButton.parentElement;
+const mobileNavigation = matchMedia('(max-width: 800px)');
+function placeAddButton() {
+  if (mobileNavigation.matches) element('show-stats').after(addButton);
+  else addHome.append(addButton);
+}
+mobileNavigation.addEventListener('change', placeAddButton);
+placeAddButton();
 let waterHold, waterOpenedByHold = false, pressStart;
 const cancelWaterHold = () => { clearTimeout(waterHold); };
 addButton.addEventListener('pointerdown', (event) => {
@@ -772,13 +826,18 @@ addButton.addEventListener('contextmenu', (event) => event.preventDefault());
 addButton.onclick = (event) => {
   if (!waterOpenedByHold || event.detail === 0) {
     if (state.session && !guideFinished()) finishGuide();
-    openForm(null, selectedEntryDate());
+    const parent = rootNavigation.closest('dialog');
+    if (!parent) startCalendarEntry();
+    else {
+      const person = parent === statsDialog ? statsContext.person : parent === libraryDialog ? libraryPerson : null;
+      requestNewEntry(shanghaiToday(), parent, person === 'all' ? null : person);
+    }
   }
   waterOpenedByHold = false;
 };
 function reviewBookmark(trigger, modal = null) {
   if (!trigger) return null;
-  const attribute = ['data-record','data-photo','data-poster','data-search-record','data-album-record','data-album-poster','data-library-detail','data-library-key']
+  const attribute = ['data-nutrition-record','data-record','data-photo','data-poster','data-search-record','data-album-record','data-album-poster','data-library-detail','data-library-key']
     .find((name) => trigger.hasAttribute(name));
   const selector = attribute && '[' + attribute + '="' + CSS.escape(trigger.getAttribute(attribute)) + '"]';
   const index = selector ? [...(modal || element('entries')).querySelectorAll(selector)].indexOf(trigger) : -1;
@@ -1006,6 +1065,7 @@ element('logout').onclick = async (event) => {
   button.disabled = true;
   try {
     await api('/logout', { method: 'POST' });
+    announceAccount();
     leaveSession('logout');
   } catch (error) {
     button.disabled = false;
@@ -1024,6 +1084,7 @@ function rememberDraft() {
   try {
     localStorage.setItem(saveKey(state.form), JSON.stringify({
       values: formValues(), photo: state.form.photo, requestId: state.form.requestId, version: state.form.draftVersion,
+      pendingSave: state.form.pendingSave,
       startedOn: state.form.draftStartedOn, currencyStart: state.form.currencyStart, ratingEdited: state.form.ratingEdited
     }));
   } catch {
@@ -1059,7 +1120,29 @@ function baseValues(record, date) {
   };
 }
 
-function openForm(record = null, date = state.session.today, fromSearch = false, bookmark = null, source = null) {
+function requestNewEntry(date, parent = null, person = null) {
+  if (!state.session || editor.open || leaving) return;
+  const begin = () => {
+    openForm(null, date, false, reviewBookmark(addButton, parent), null, person);
+    if (state.form) state.form.entryRoot = parent;
+  };
+  const stored = readDraft(saveKey({}));
+  if (!hasDraftContent(stored)) return begin();
+  if (stored.pendingSave && stored.values.date === date && (!person || stored.values.drinkerId === person)) return begin();
+  const choice = element('draft-choice');
+  const { drinkerId, drinkName, brand, date: previousDate } = stored.values;
+  element('draft-choice-summary').textContent = [memberName(drinkerId), previousDate, brand, drinkName].filter(Boolean).join(' · ');
+  element('resume-cup').onclick = () => { choice.close(); begin(); };
+  element('replace-cup').onclick = () => {
+    if (!confirm(t('放弃草稿？'))) return;
+    choice.close();
+    forgetDraft({});
+    begin();
+  };
+  openDialog(choice);
+}
+
+function openForm(record = null, date = state.session.today, fromSearch = false, bookmark = null, source = null, person = null) {
   if (!state.session || editor.open) return;
   element('signin-receipt').hidden = true;
   const form = { record, fromSearch, bookmark, requestId: crypto.randomUUID(), catalog: null, results: [], busy: false, conflict: false,
@@ -1079,6 +1162,7 @@ function openForm(record = null, date = state.session.today, fromSearch = false,
   }
   form.draftVersion = form.conflict ? draft.version : record?.version;
   form.resumed = !record && Boolean(draft?.values);
+  form.pendingSave = Boolean(draft?.pendingSave);
   form.entryDate = date;
   form.draftStartedOn = draft?.startedOn ?? date;
   form.currencyStart = draft?.currencyStart ?? baseValues(record, date).currency;
@@ -1086,7 +1170,7 @@ function openForm(record = null, date = state.session.today, fromSearch = false,
   form.stage = record || form.resumed ? 'details' : 'brand';
   form.backStage = 'brand';
   paintEntryIcons();
-  applyValues(draft?.values ?? { ...baseValues(record, date), ...(source && { drinkerId: source.person }) });
+  applyValues(draft?.values ?? { ...baseValues(record, date), ...(person && { drinkerId: person }), ...(source && { drinkerId: source.person }) });
   renderCupOptions([]);
   element('catalog-search').value = '';
   element('drink-search').value = '';
@@ -1113,6 +1197,19 @@ function openForm(record = null, date = state.session.today, fromSearch = false,
   void loadCatalog(form);
 }
 
+let bundledCatalog;
+async function readCatalog(person) {
+  const cached = bundledCatalog;
+  const query = new URLSearchParams({ person, view: 'compact' });
+  if (cached) query.set('known', cached.publicVersion);
+  const catalog = await api('/catalog?' + query);
+  if (!catalog.publicVersion) return catalog;
+  if (catalog.publicVersion === cached?.publicVersion) return { ...cached, ...catalog };
+  const { publicVersion, brands, products } = catalog;
+  if (brands && products) bundledCatalog = { publicVersion, brands, products };
+  return catalog;
+}
+
 async function loadCatalog(form) {
   const person = formValues().drinkerId;
   const ticket = Symbol('catalog');
@@ -1124,7 +1221,7 @@ async function loadCatalog(form) {
   renderRecents(form);
   paintCollectionCredit();
   try {
-    const catalog = await api('/catalog?person=' + encodeURIComponent(person));
+    const catalog = await readCatalog(person);
     if (state.form !== form || form.catalogTicket !== ticket || formValues().drinkerId !== person) return;
     form.catalog = catalog;
     if (!form.template) {
@@ -1269,10 +1366,12 @@ recordForm.addEventListener('input', (event) => {
     state.form.template = null;
     rememberDraft();
     renderCupOptions([]);
-    if (state.form.stage !== 'details') {
-      state.form.pickerBrand = undefined;
-      state.form.stage = 'brand';
-    }
+    state.form.pickerOffsets.clear();
+    state.form.pickerBrand = undefined;
+    state.form.pickerItems = [];
+    state.form.brandIndex = '';
+    state.form.backStage = 'brand';
+    if (state.form.stage !== 'details') state.form.stage = 'brand';
     renderEntryStage();
     renderOptions();
     void loadCatalog(state.form);
@@ -1302,6 +1401,7 @@ recordForm.addEventListener('click', (event) => {
 
 function busy(form, active) {
   form.busy = active;
+  element('entry-workspace').inert = active;
   const save = element('save');
   save.disabled = active || form.conflict || Boolean(form.photoLoading);
   const saving = active && form.saving;
@@ -1383,6 +1483,7 @@ recordForm.addEventListener('submit', async (event) => {
   if (!form || form.stage !== 'details' || form.busy || form.conflict || form.photoLoading || form.tasteSaving) return;
   const isEdit = Boolean(form.record);
   const body = { ...formValues(), requestId: form.requestId, version: form.record?.version, photo: form.photo };
+  form.pendingSave = true;
   rememberDraft();
   form.saving = true;
   busy(form, true);
@@ -1398,6 +1499,7 @@ recordForm.addEventListener('submit', async (event) => {
     if (!reducedMotion()) await new Promise((resolve) => setTimeout(resolve, 450));
     if (state.form !== form || !editor.open) return;
     editor.close();
+    form.entryRoot?.close();
     if (form.libraryChoice) {
       if (libraryDetail.open) libraryDetail.close();
       if (libraryDialog.open) libraryDialog.close();
@@ -1417,13 +1519,21 @@ recordForm.addEventListener('submit', async (event) => {
       announce(t('已更新这杯饮品'), 'ok', { detail: drinkerText(memberName(record.drinkerId)) + ' · ' + record.drinkName });
     } else await showSaved(record, collected, isEdit);
   } catch (error) {
+    if (leaving) return;
+    if (error.status > 0 && error.status < 500 && state.form === form) {
+      form.pendingSave = false;
+      rememberDraft();
+    }
     if (error.status === 409) conflict(form, error);
     else handle(error, 'editor-error');
     const message = element('editor-error');
     if (!message.hidden && editor.open) message.scrollIntoView({ block: 'nearest' });
   } finally {
     form.saving = false;
-    if (state.form === form) busy(form, false);
+    if (state.form === form) {
+      busy(form, false);
+      form.pendingSave = false;
+    }
   }
 });
 
@@ -1435,7 +1545,6 @@ element('reload-record').onclick = () => {
   form.photo = undefined;
   renderEntryPhoto();
   form.template = null;
-  forgetDraft(form);
   form.draftVersion = form.record.version;
   form.conflict = false;
   form.latest = null;
@@ -1483,7 +1592,8 @@ element('confirm-delete').onclick = async () => {
     forgetDraft(form);
     element('delete-dialog').close();
     editor.close();
-    await Promise.all([loadMonth(), ...(form.fromSearch ? [loadSearch(true)] : [])]);
+    await Promise.all([loadMonth(), ...(form.fromSearch ? [loadSearch(true)] : []),
+      ...(form.bookmark?.modal === statsDetail ? [loadStats(), loadStatsDetail()] : [])]);
     restoreReview(form.bookmark);
     if (form.fromSearch) report('search-feedback', t('已删除这杯饮品'));
     else announce(t('已删除这杯饮品'));
@@ -1827,6 +1937,7 @@ element('discard-draft').onclick = () => {
   renderEntryPhoto();
   form.template = null;
   form.resumed = false;
+  form.pendingSave = false;
   form.appliedChoice = false;
   form.draftStartedOn = form.entryDate;
   form.currencyStart = baseValues(null, form.entryDate).currency;
@@ -1850,7 +1961,7 @@ function setEntryStage(stage, { back = false, restore } = {}) {
   const brands = workspace.querySelector('.brand-groups');
   if (form.stage === 'brand' || form.stage === 'drink') {
     const currentKey = form.stage === 'brand' ? 'brand' : 'drink:' + form.pickerBrand;
-    form.pickerOffsets.set(currentKey, { top: editor.scrollTop, brands: brands?.scrollTop });
+    form.pickerOffsets.set(currentKey, { top: editor.scrollTop, brands: brands?.scrollTop, rail: workspace.querySelector('.brand-rail')?.scrollTop });
   }
   entryMotion?.cancel();
   form.stage = stage;
@@ -1861,12 +1972,14 @@ function setEntryStage(stage, { back = false, restore } = {}) {
   editor.scrollTop = offset?.top ?? 0;
   const newBrands = workspace.querySelector('.brand-groups');
   if (newBrands && offset?.brands !== undefined) newBrands.scrollTop = offset.brands;
+  const rail = workspace.querySelector('.brand-rail');
+  if (rail && offset?.rail !== undefined) rail.scrollTop = offset.rail;
   element('editor-title').focus({ preventScroll: true });
   if (editor.open && !reducedMotion()) {
     entryMotion = workspace.animate([
-      { transform: 'translateX(' + (back ? -10 : 18) + '%)', opacity: .76 },
+      { transform: 'translateX(' + (back ? -10 : 12) + 'px)', opacity: .86 },
       { transform: 'translateX(0)', opacity: 1 }
-    ], { duration: 500, easing: 'cubic-bezier(.3,.9,.3,1)' });
+    ], { duration: 190, easing: 'cubic-bezier(.3,.9,.3,1)' });
   }
 }
 
@@ -2038,20 +2151,6 @@ element('selected-picker-brand').onclick = (event) => {
   }
 };
 const brandPicker = element('catalog-picker');
-let brandPointer;
-brandPicker.addEventListener('pointerdown', (event) => {
-  if (!event.target.closest('.brand-rail') || event.pointerType === 'mouse') return;
-  brandPointer = event.pointerId;
-  brandPicker.setPointerCapture(event.pointerId);
-  const button = event.target.closest('[data-brand-index]');
-  if (button) locateBrand(button);
-});
-brandPicker.addEventListener('pointermove', (event) => {
-  if (event.pointerId !== brandPointer) return;
-  const button = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-brand-index]');
-  if (button && brandPicker.contains(button) && state.form?.brandIndex !== button.dataset.brandIndex) locateBrand(button);
-});
-for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) brandPicker.addEventListener(name, () => { brandPointer = undefined; });
 brandPicker.addEventListener('click', (event) => {
   const control = event.target.closest('button');
   const form = state.form;
@@ -2329,7 +2428,8 @@ function paintStats() {
       text(row.priced ? totalMoney(row) : '—') + '</small></div>').join('') + '</div>' : '') +
     '<div class="stats-cover-actions"><button class="button outline" type="button" data-stat-range="period">' + htmlWord('查看本期记录') + '</button>' +
     (statsPeriod === 'year' ? '<button class="button plain" type="button" data-stats-annual>' + htmlWord('年度海报') + '</button>' : '') +
-    '</div><p>' + htmlWord('统计期每杯') + ' ' + stats.frequencyLabel +
+    '</div>' + (stats.cups > 1 ? '<p>' + htmlWord('平均间隔按第一杯到最后一杯之间的天数计算。') + '</p>' : '') +
+    '<p>' + htmlWord('统计期每杯') + ' ' + stats.frequencyLabel +
     ' · ' + stats.missing + (htmlWord(' 杯金额未填') + '</p></div>') +
     reportTable(t('品牌支出与占比'),
       stats.brands.map((row) => ({ ...row, label: row.label === '未填品牌' ? t(row.label) : row.label })),
@@ -2397,13 +2497,21 @@ async function loadStats() {
     const query = new URLSearchParams(new FormData(statsForm));
     const person = statsContext.person;
     const scopeIds = person === 'all' ? ['all', ...state.session.members.map((member) => member.id)] : [person];
-    const reports = await Promise.all(scopeIds.map((id) => {
-      query.set('person', id);
-      return api('/stats?' + query);
-    }));
+    query.set('person', person);
+    if (person === 'all') query.set('include', 'members');
+    const reportData = await api('/stats?' + query);
+    let scopes = person === 'all' ? reportData.scopes : { [person]: reportData };
+    if (!scopes) {
+      const rows = await Promise.all(scopeIds.slice(1).map(async (id) => {
+        const single = new URLSearchParams(query);
+        single.set('person', id);
+        return [id, await api('/stats?' + single)];
+      }));
+      scopes = Object.fromEntries(rows);
+    }
     if (serial !== statsRequest || !statsDialog.open) return;
-    activeStats = statsDisplay(reports[0]);
-    statsScopes = Object.fromEntries(scopeIds.map((id, index) => [id, reports[index]]).filter(([id]) => id !== 'all'));
+    activeStats = statsDisplay(reportData);
+    statsScopes = scopes;
     paintStats();
   } catch (error) {
     if (serial === statsRequest && statsDialog.open) {
@@ -2461,6 +2569,57 @@ statsDialog.addEventListener('close', () => {
   restoreReview(statsBookmark);
 });
 
+// Both history views keep their current page depth when returning from an edit.
+async function historyBatch(params, previous, append, current) {
+  const key = params.toString();
+  if (previous?.key !== key) previous = null;
+  const extending = Boolean(append && previous?.next);
+  const ids = new Set(extending ? previous.ids : []);
+  const records = [];
+  let total = extending ? previous.total : undefined;
+  let depth = extending ? previous.depth : 0;
+  let next = extending ? previous.next : undefined;
+  let reset = false;
+  params.set('page', '1');
+  params.set('reset', '1');
+  params.set('total', '1');
+  do {
+    if (next) params.set('cursor', next);
+    const page = await api('/history?' + params);
+    if (!current()) return;
+    if (page.reset) {
+      reset = true;
+      ids.clear();
+      depth = 0;
+      records.length = 0;
+      total = undefined;
+    }
+    if (Number.isInteger(page.total)) total = page.total;
+    for (const record of page.records) {
+      if (!ids.has(record.id)) records.push(record);
+      ids.add(record.id);
+    }
+    depth++;
+    next = page.next;
+  } while (!reset && next && depth < (previous?.depth ?? 1));
+  return { records, append: extending && !reset, reset, state: { key, ids, depth, next, total } };
+}
+
+function historyCount({ ids, next, total }) {
+  if (!next) return ids.size;
+  return ids.size + (total == null ? '+' : ' / ' + total);
+}
+
+function paintHistory(area, batch, markup, moreButton) {
+  if (!batch.append) area.replaceChildren();
+  area.insertAdjacentHTML('beforeend', markup);
+  moreButton.hidden = !batch.state.next;
+  if (batch.reset) {
+    area.scrollIntoView({ block: 'start' });
+    announce(t('刷新') + ' · ' + t('饮品记录'), 'ok');
+  }
+}
+
 function openStatsDetail(button) {
   if (!activeStats || statsDetail.open) return;
   const range = button.dataset.statRange === 'period' ? activeStats : statsRows.find((row) => row.key === button.dataset.statRange);
@@ -2472,20 +2631,32 @@ function openStatsDetail(button) {
   openReviewDialog(statsDetail);
   void loadStatsDetail();
 }
-async function loadStatsDetail() {
+async function loadStatsDetail(append = false) {
   const scope = detailScope;
+  if (!scope) return;
+  const attempt = Symbol();
+  scope.attempt = attempt;
+  const current = () => statsDetail.open && detailScope === scope && scope.attempt === attempt;
   const area = element('stats-detail-rows');
-  area.replaceChildren();
+  const more = element('stats-detail-more');
+  more.disabled = true;
+  if (!scope.history) {
+    area.replaceChildren();
+    more.hidden = true;
+  }
   report('stats-detail-status', t('正在搜索…'));
   report('stats-detail-error');
   element('retry-stats-detail').hidden = true;
   try {
-    const { missing, ...range } = scope;
-    const { records: historyRows } = await api('/history?' + new URLSearchParams(range));
-    const records = missing ? historyRows.filter((record) => record[missing] == null) : historyRows;
-    if (!statsDetail.open || detailScope !== scope) return;
-    report('stats-detail-status', drinkCount(records.length));
-    area.innerHTML = records.map((record) => '<article class="review-card stats-record"><span class="review-art" aria-hidden="true">' +
+    const { missing, start, end, person } = scope;
+    const query = new URLSearchParams({ start, end, person });
+    if (missing) query.set('missing', missing);
+    const batch = await historyBatch(query, scope.history, append, current);
+    if (!current()) return;
+    const { records, state: history } = batch;
+    scope.history = history;
+    report('stats-detail-status', drinkCount(historyCount(history)));
+    const markup = records.map((record) => '<article class="review-card stats-record"><span class="review-art" aria-hidden="true">' +
       artwork(record, 'entry-icon', true) + '</span><div><strong>' +
       (missing ? '<button class="entry-open" type="button" data-nutrition-record="' + text(record.id) + '">' + text(record.drinkName) +
         ' <small>' + htmlWord('补填营养') + '</small></button>' : text(record.drinkName)) + '</strong><div class="entry-attribution">' +
@@ -2493,14 +2664,18 @@ async function loadStatsDetail() {
         text(recorderText(memberName(record.recorderId))) + '</small>') + '</div><small>' +
       text([dateLabel(record.date), record.brand, record.time].filter(Boolean).join(' · ')) + '</small></div><span class="entry-price">' +
       text(recordPrice(record)) + '</span></article>').join('') ||
-      '<p class="review-empty">' + htmlWord('这个期间没有饮用记录。') + '</p>';
+      (batch.append ? '' : '<p class="review-empty">' + htmlWord('这个期间没有饮用记录。') + '</p>');
+    paintHistory(area, batch, markup, more);
   } catch (error) {
-    if (!statsDetail.open || detailScope !== scope) return;
+    if (!current()) return;
     report('stats-detail-status');
     handle(error, 'stats-detail-error');
-    element('retry-stats-detail').hidden = false;
+    element('retry-stats-detail').hidden = append;
+  } finally {
+    if (current()) more.disabled = false;
   }
 }
+element('stats-detail-more').onclick = () => void loadStatsDetail(true);
 element('retry-stats-detail').onclick = () => void loadStatsDetail();
 element('stats-detail-rows').onclick = async (event) => {
   const button = event.target.closest('[data-nutrition-record]');
@@ -2648,7 +2823,8 @@ function renderLibrary() {
     .map(({ name }) => [name, 0]));
   for (const { brand } of records) counts.set(brand, (counts.get(brand) ?? 0) + 1);
   const frequent = element('library-order').value === 'frequent';
-  const choices = [...counts.keys()].sort((a, b) => (frequent ? (byName.get(b)?.count ?? 0) - (byName.get(a)?.count ?? 0) : 0)
+  const cups = (brand) => libraryCatalog.counts ? (Object.hasOwn(libraryCatalog.counts, brand) ? libraryCatalog.counts[brand] : 0) : byName.get(brand)?.count ?? 0;
+  const choices = [...counts.keys()].sort((a, b) => (frequent ? cups(b) - cups(a) : 0)
     || a.localeCompare(b, 'zh-CN'));
   if (libraryBrand !== null && !counts.has(libraryBrand)) {
     if (byName.has(libraryBrand) || all.some((item) => item.brand === libraryBrand)) choices.push(libraryBrand);
@@ -2721,7 +2897,7 @@ async function loadLibrary() {
   element('library-content').textContent = t('正在打开饮品库…');
   report('library-error');
   try {
-    const catalog = await api('/catalog?person=' + encodeURIComponent(libraryPerson));
+    const catalog = await readCatalog(libraryPerson);
     if (serial !== libraryTicket || state.session?.user.id !== owner || !libraryDialog.open) return;
     libraryCatalog = catalog;
     renderLibrary();
@@ -3243,7 +3419,7 @@ function saveWater(amount, manual = false) {
     let data;
     try { data = await api('/water', { method: 'POST', body: pending }); }
     catch (error) {
-      if (error.status === 409) {
+      if (!leaving && (error.status === 409 || error.status === 422)) {
         storeWaterRequest(owner, null);
         waterRequest = null;
       }
@@ -3791,6 +3967,8 @@ element('native-share').onclick = () => void exportPoster(true);
 const searchForm = element('search-form');
 const dateEarlier = (isoDate, days) => iso(new Date(+new Date(isoDate + 'T00:00:00Z') - days * 86400000));
 let searchTicket = 0;
+let searchHistory;
+element('search-more').onclick = () => void loadSearch(true, true);
 let openSearchTicket = 0;
 let searchPerson = 'all';
 const searchPeople = element('search-people');
@@ -3809,6 +3987,8 @@ element('show-search').onclick = () => {
   const date = selectedEntryDate();
   const start = dateEarlier(date, 89);
   ++searchTicket;
+  searchHistory = null;
+  element('search-more').hidden = true;
   searchForm.elements.start.value = start < '2000-01-01' ? '2000-01-01' : start;
   searchForm.elements.end.value = date;
   searchForm.elements.q.value = '';
@@ -3832,22 +4012,31 @@ function clearHistorySearch() {
 }
 element('clear-history-search').onclick = clearHistorySearch;
 searchForm.elements.q.oninput = () => { element('clear-history-search').hidden = !searchForm.elements.q.value; };
-async function loadSearch(keep = false) {
+async function loadSearch(keep = false, append = false) {
   if (!element('search-dialog').open) return;
   const serial = ++searchTicket;
   const area = element('search-results');
   const query = new URLSearchParams(new FormData(searchForm));
   query.set('person', searchPerson);
   area.setAttribute('aria-busy', 'true');
-  if (!keep) area.replaceChildren();
+  const current = () => searchTicket === serial && element('search-dialog').open;
+  const more = element('search-more');
+  more.disabled = true;
+  if (!keep) {
+    more.hidden = true;
+    searchHistory = null;
+    area.replaceChildren();
+  }
   element('search-count').textContent = t('正在搜索…');
   report('search-feedback');
   report('search-error');
   try {
-    const { records } = await api('/history?' + query);
-    if (searchTicket !== serial || !element('search-dialog').open) return;
-    element('search-count').textContent = records.length + t(' 条记录');
-    area.innerHTML = records.map((record) => '<article class="library-row review-card search-item"><span class="review-art" aria-hidden="true">' +
+    const batch = await historyBatch(query, searchHistory, append, current);
+    if (!current()) return;
+    const { records, state: history } = batch;
+    searchHistory = history;
+    element('search-count').textContent = historyCount(history) + t(' 条记录');
+    const markup = records.map((record) => '<article class="library-row review-card search-item"><span class="review-art" aria-hidden="true">' +
       artwork(record, 'entry-icon', true) + '</span><div><strong><button class="entry-open" type="button" data-search-record="' +
       text(record.id) + '">' + text(record.drinkName) + '<small class="search-edit-label">' + htmlWord('编辑') +
       '</small></button></strong><div class="entry-attribution">' + ownerBadge(record.drinkerId) +
@@ -3855,15 +4044,19 @@ async function loadSearch(keep = false) {
       '</div><small>' + text([record.date, record.brand, record.time, recordPrice(record)].filter(Boolean).join(' · ')) +
       '</small></div><button class="button plain" type="button" data-jump-date="' + record.date +
       ('">' + htmlWord('到这一天') + '</button></article>')).join('') ||
-      '<div class="u092-none review-empty"><p class="u092-nt">' + htmlWord('没有匹配的记录。') + '</p>' +
-      (query.get('q') ? '<button class="u092-sg" type="button" data-clear-history>' + htmlWord('清除搜索') + '</button>' : '') + '</div>';
+      (batch.append ? '' : '<div class="u092-none review-empty"><p class="u092-nt">' + htmlWord('没有匹配的记录。') + '</p>' +
+      (query.get('q') ? '<button class="u092-sg" type="button" data-clear-history>' + htmlWord('清除搜索') + '</button>' : '') + '</div>');
+    paintHistory(area, batch, markup, more);
   } catch (error) {
     if (searchTicket !== serial) return;
     if (!keep) area.textContent = '';
-    element('search-count').textContent = '';
+    element('search-count').textContent = searchHistory ? historyCount(searchHistory) + t(' 条记录') : '';
     handle(error, 'search-error');
   } finally {
-    if (searchTicket === serial) area.removeAttribute('aria-busy');
+    if (searchTicket === serial) {
+      area.removeAttribute('aria-busy');
+      more.disabled = false;
+    }
   }
 }
 element('search-results').onclick = async (event) => {

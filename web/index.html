@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -8,6 +9,13 @@
   <title>喂喝奶茶吗 · 两个人的饮品日历</title>
   <link rel="icon" href="./assets/mica.png" type="image/png">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="modulepreload" href="./mica-kit.js">
+  <link rel="modulepreload" href="./locale-messages.js">
+  <link rel="modulepreload" href="./i18n.js">
+  <link rel="modulepreload" href="./appearance.js">
+  <link rel="modulepreload" href="./localize.js">
+  <link rel="modulepreload" href="./appearance-ui.js">
+  <link rel="modulepreload" href="./extra.js">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -27,7 +35,20 @@
   </header>
 
   <main class="shell">
-    <div id="loading" class="system-state" role="status">正在打开喂喝奶茶吗…</div>
+    <div id="loading" class="u439 is-loading" role="status">
+      <div class="u439-sk" aria-hidden="true">
+        <div class="u439-bone u439-cover"></div>
+        <div class="u439-bone u439-date"></div>
+        <div class="u439-month">
+          <div class="u439-week"><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i></div>
+          <div class="u439-week"><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i></div>
+          <div class="u439-week"><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i></div>
+          <div class="u439-week"><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i></div>
+          <div class="u439-week"><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i><i class="u439-day"></i></div>
+        </div>
+      </div>
+      <span class="u439-note">正在打开喂喝奶茶吗…</span>
+    </div>
 
     <section id="login" class="login ux u062" hidden aria-labelledby="login-title">
       <div class="auth-intro">
@@ -273,6 +294,17 @@
     </form>
   </dialog>
 
+  <dialog id="draft-choice" aria-labelledby="draft-choice-heading">
+    <div class="dialog-heading"><h2 id="draft-choice-heading">尚未保存</h2>
+      <button type="button" class="button square" data-close="draft-choice" aria-label="关闭">×</button>
+    </div>
+    <p id="draft-choice-summary"></p>
+    <div class="dialog-actions">
+      <button id="replace-cup" type="button" class="button plain">重新记一杯</button>
+      <button id="resume-cup" type="button" class="button primary" autofocus>继续上次草稿</button>
+    </div>
+  </dialog>
+
   <dialog id="entry-clock" aria-labelledby="entry-clock-title">
     <div class="dialog-heading"><h2 id="entry-clock-title">饮用日期与时间</h2><button class="button square" type="button" data-close="entry-clock" aria-label="关闭日期与时间">×</button></div>
     <div class="calendar-bar">
@@ -453,6 +485,7 @@
     <p id="stats-detail-error" class="error" role="alert" hidden></p>
     <button id="retry-stats-detail" type="button" class="button outline" hidden>重试</button>
     <div id="stats-detail-rows"></div>
+    <button type="button" class="button outline history-more" id="stats-detail-more" hidden>加载更多</button>
   </dialog>
 
   <dialog id="library-dialog" class="mica-panel review-panel root-page" aria-labelledby="library-title">
@@ -626,6 +659,7 @@
     <p id="search-feedback" class="review-feedback" hidden role="status"></p>
     <div id="search-count" class="u092-meta" role="status"></div>
     <div id="search-results" class="stats-results" aria-live="polite"></div>
+    <button type="button" class="button outline history-more" id="search-more" hidden>加载更多</button>
   </dialog>
 
   <dialog id="photo-dialog" class="mica-panel review-panel ux u061" aria-labelledby="photo-title">

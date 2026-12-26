@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gapMenu } from '../server/menu-gap-1226.js';
+import { regionalMenu } from '../server/menu-1226.js';
+import { extraMenu } from '../server/menu-extra-1226.js';
 import { decemberMenu } from '../server/menu-1216.js';
 import { builtInProducts } from '../server/catalog.js';
 import { readSharedCatalog, searchSharedCatalog } from '../server/shared-catalog.js';
@@ -9,7 +12,7 @@ test('menu additions preserve brand attribution, provenance and archival status 
   const { brands } = searchSharedCatalog(catalog, '', '', true, true);
   const directory = new Map(brands.flatMap(({ items }) => items.map((item) => [item.id, item])));
   const products = new Set();
-  for (const { id, brand, drinkName, source, archive } of decemberMenu) {
+  for (const { id, brand, drinkName, source, archive } of [...decemberMenu, ...regionalMenu, ...extraMenu, ...gapMenu]) {
     const key = JSON.stringify([brand, drinkName]).normalize('NFKC').toLowerCase();
     assert.ok(!products.has(key), key);
     products.add(key);

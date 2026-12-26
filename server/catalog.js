@@ -70,7 +70,7 @@ export const builtInProducts = [...unbranded, ...brands.flatMap(({ name: brand, 
   );
   const references = official?.reference ? [{ id: official.id, source: official.source, ...official.reference }] :
     brand === '霸王茶姬' ? chageeNutrition.filter((row) => row.drinkName === drinkName) : [];
-  const servings = official && mcdonaldsNutrition(official);
+  const servings = official?.servings ?? (official && mcdonaldsNutrition(official));
   const nutrition = servings ?? references.map(({ id, ...reference }) => ({ ...reference, id: id + '-20261122' }));
   const variants = official?.variants ?? servings?.map(({ cup }) => ({ cup })) ??
     (brand === '星巴克' && official?.standardCups !== false && !['牛奶', '浓缩咖啡'].includes(drinkName) && !drinkName.endsWith('星冰乐') ? starbucksCups :

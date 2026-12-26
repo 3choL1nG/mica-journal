@@ -1,8 +1,9 @@
-const { guideSteps, totalMoney, recordPrice, iconNames, iconSections, tagGroups, tagGroupOrder, tasteFields, productPictureLabel, catalogEntries, hasDraftContent, willCollectDrink, periodRange, statsDisplay, statsNutrition, spendTrend, scopedTrend, albumPhotos, paintOwnerStamp, nutritionLabels, chooseVariant, standardVariants, defaultCups, cupOptions, groupBrands, posterPaper, lunarLabel, entryCalendar, nutritionSummary, findNutrition, getNutritionById, matchesNutritionRecipe, detachNutrition, nutritionFields } = require('../../lib/mica-kit');
+const { quickWaterAmounts, guideSteps, totalMoney, recordPrice, iconNames, iconSections, tagGroups, tagGroupOrder, tasteFields, productPictureLabel, catalogEntries, hasDraftContent, willCollectDrink, periodRange, statsDisplay, statsNutrition, spendTrend, scopedTrend, albumPhotos, paintOwnerStamp, nutritionLabels, chooseVariant, standardVariants, defaultCups, cupOptions, groupBrands, posterPaper, lunarLabel, entryCalendar, nutritionSummary, findNutrition, getNutritionById, matchesNutritionRecipe, detachNutrition, nutritionFields } = require('../../lib/mica-kit');
 const { stockArtwork, canvasArtwork } = require('../../lib/artwork');
 const extras = require('./extras');
 const appearance = require('./appearance');
 const shelf = require('./shelf');
+const history = require('./history');
 const { skins, skinFor } = require('../../lib/appearance');
 const { options: languageOptions, chooseLanguage, setLanguage, messages, t, calendarDate, weekdayNames,
   lunarText, drinkCount, photoCount, drinkerText, recorderText, specText, specMessages, stampMembers, markOwners } = require('../../lib/i18n');
@@ -49,6 +50,7 @@ Page({
   ...extras,
   ...appearance,
   ...shelf,
+  ...history,
   data: {
     panel: 'loading', labels, user: null, members: [], filters: [], today: '', month: '',
     person: 'all', day: '', dayLabel: '', monthLabel: '', cells: [], entries: [],
@@ -57,7 +59,7 @@ Page({
     bindingRequired: false, bindingCode: '',
     languageOptions, skins, locale: 'zh-CN', words: {}, theme: {}, themePreviewDays: [17, 18, 19, 20, 21, 22, 23],
     draft: {}, catalog: emptyCatalog(), suggestions: [], hasMonth: false,
-    guideSteps, guideStep: 0, guideSeen: false, drinkPictures: {}, artFallbacks: {}, failedMarks: {}, currencies, settingOptions, icons, iconNames, iconSections, tagGroups, ratingSteps: [1, 2, 3, 4, 5], cups: defaultCups, waterAmounts: Array.from({ length: 10 }, (_, index) => (index + 1) * 50)
+    guideSteps, guideStep: 0, guideSeen: false, drinkPictures: {}, artFallbacks: {}, failedMarks: {}, currencies, settingOptions, icons, iconNames, iconSections, tagGroups, ratingSteps: [1, 2, 3, 4, 5], cups: defaultCups, waterPresets: quickWaterAmounts, waterAmounts: Array.from({ length: 10 }, (_, index) => (index + 1) * 50)
   },
 
   onLoad() {
@@ -112,7 +114,7 @@ Page({
   },
 
   onShow() {
-    this.refreshVisible();
+    this.refreshVisible(true);
     this.startForegroundReminder();
   },
 
@@ -120,6 +122,9 @@ Page({
 
   onHide() { clearInterval(this.foregroundTimer); clearTimeout(this.libraryRetryTimer); },
   onUnload() {
+    clearTimeout(this.openingTimer);
+    clearTimeout(this.libraryPlaceholderTimer);
+    this.refreshSerial++;
     this.client.onMemberChange(null);
     this.tileSerial++;
     clearTimeout(this.libraryRetryTimer);
@@ -148,7 +153,7 @@ Page({
     return this.refreshVisible().finally(() => wx.stopPullDownRefresh());
   },
 
-  async refreshVisible() {
+  async refreshVisible(resumed = false) {
     const { panel, busy, editingBrand, template, searchRows } = this.data;
     if (busy) return;
     if (panel === 'album') {
@@ -161,31 +166,45 @@ Page({
     const load = { 'stats-detail': this.loadStatsDetail, water: this.loadWater, wellness: this.readWellness,
       reminders: this.readReminders }[panel];
     if (load) return load.call(this);
-    if (['loading', 'blocked', 'journal'].includes(panel)) return this.refresh();
+    if (['loading', 'blocked', 'journal'].includes(panel)) return this.refresh(null, resumed && panel === 'journal');
   },
 
-  async refresh() {
+  async refresh(initialSession, resumed = false) {
     if (this.data.panel === 'signedout' || this.data.panel === 'edit' || this.data.panel === 'account' ||
         this.data.loginPending && this.data.refreshing) return;
     const serial = ++this.refreshSerial;
     const isFirst = !this.data.user;
+    clearTimeout(this.openingTimer);
+    if (isFirst && !this.data.loginPending) {
+      this.openingTimer = setTimeout(() => {
+        if (serial === this.refreshSerial && this.data.panel === 'loading') this.setData({ openingSlow: true });
+      }, 170);
+    }
     this.setData({ refreshing: true, message: '', ...(isFirst && !this.data.loginPending ? { panel: 'loading' } : {}) });
     try {
       let firstMonth;
       if (isFirst) {
-        const { user, members, today, preferences, month } = await this.client.request('/session?include=month');
+        const { user, members, today, preferences, month } = initialSession?.user ? initialSession : await this.client.request('/session?include=month');
         if (serial !== this.refreshSerial) return;
         firstMonth = month;
         let guideSeen = false;
         try { guideSeen = wx.getStorageSync('mica:guide:' + user.id) === 'seen'; } catch { /* Storage is optional. */ }
-        this.setData({ user, members: stampMembers(members), today, preferences, guideSeen, month: today.slice(0, 7), day: today, person: 'all', panel: 'journal', loginReceipt: Boolean(this.data.loginPending), authNotice: '' });
+        this.setData({ user, members: stampMembers(members), today, preferences, guideSeen, month: today.slice(0, 7), day: today, person: 'all', panel: firstMonth ? 'loading' : 'journal', loginReceipt: Boolean(this.data.loginPending), authNotice: '' });
         this.syncLanguage(preferences.language);
         void this.syncAppearance(preferences);
       }
       const { month, person, preferences } = this.data;
+      const known = resumed && this.result?.month === month && person === this.renderedPerson && this.result.viewVersion;
       const result = firstMonth?.month === month && person === 'all'
-        ? firstMonth : await this.client.request(monthQuery(month, person));
+        ? firstMonth : await this.client.request(monthQuery(month, person) + (known ? '&known=' + encodeURIComponent(known) : ''));
       if (serial !== this.refreshSerial) return;
+      if (known && result.unchanged && result.viewVersion === known) {
+        if (this.pendingEntry && this.data.panel === 'journal') {
+          this.pendingEntry = false;
+          return this.openSelected();
+        }
+        return;
+      }
       this.result = result;
       if (result.preferences && this.data.preferences === preferences) {
         this.setData({ preferences: result.preferences });
@@ -193,7 +212,7 @@ Page({
         void this.syncAppearance(result.preferences);
       }
       this.renderedPerson = person;
-      this.renderMonth();
+      this.renderMonth(isFirst);
       if (this.pendingEntry) {
         this.pendingEntry = false;
         if (this.data.panel === 'journal') return this.openSelected();
@@ -204,7 +223,10 @@ Page({
       if (this.result) this.setData({ month: this.result.month, person: this.renderedPerson });
       this.report(error, false);
     } finally {
-      if (serial === this.refreshSerial) this.setData({ refreshing: false, loginPending: false });
+      if (serial === this.refreshSerial) {
+        clearTimeout(this.openingTimer);
+        if (this.data.refreshing || this.data.loginPending) this.setData({ refreshing: false, loginPending: false });
+      }
     }
   },
 
@@ -222,11 +244,13 @@ Page({
     this.themeDraft = this.waterRequest = null;
     this.libraryIndex = this.directoryData = null;
     this.journalPictureObserver?.disconnect();
+    clearTimeout(this.libraryPlaceholderTimer);
+    this.historyScope = this.librarySelections = this.librarySearchBrand = null;
     this.memberCatalogs = this.directoryCache = this.brandManager = null;
     clearTimeout(this.directorySearchTimer);
     this.rootPositions = this.rootStats = null;
     this.accountGuide = false;
-    this.setData({ panel, message, preferences: null, user: null, members: [], filters: [], stamps: {},
+    this.setData({ panel, message, openingSlow: false, librarySlow: false, preferences: null, user: null, members: [], filters: [], stamps: {},
       cells: [], entries: [], history: [], library: null, libraryRows: [], libraryBrands: [], waterInfo: null,
       waterFeedback: '', waterReceipt: null, stats: null, detailRecords: null, drinkPictures: {}, artFallbacks: {}, draft: {}, album: [], searchRows: null,
       theme: {}, themeBackground: '', stickerPreviewSize: null, savedDrink: null, hasMonth: false,
@@ -247,9 +271,14 @@ Page({
     else this.setData({ message: error.message, panel: this.data.user ? this.data.panel : 'blocked' });
   },
 
-  renderMonth() {
+  renderMonth(opening = false) {
     const { month, today, cells, summary, personTotals } = this.result;
     const { person, members, locale } = this.data;
+    const scope = [this.data.user.id, month, person].join(':');
+    if (this.historyScope !== scope) {
+      this.historyScope = scope;
+      this.journalLimit = 6;
+    }
     const oldMonth = this.presentedMonth;
     this.presentedMonth = month;
     const monthMotion = oldMonth && oldMonth !== month ? (month > oldMonth ? 'month-next' : 'month-prev') + Number(month.slice(5)) % 2 : '';
@@ -287,6 +316,7 @@ Page({
     const dayData = this.journalDay(day);
     this.tileSerial = (this.tileSerial ?? 0) + 1;
     this.setData({
+      ...(opening ? { panel: 'journal', openingSlow: false, refreshing: false, loginPending: false } : {}),
       hasMonth: true, monthMotion, stamps, namesById, shownPerson: person,
       filterSummary: filterName + ' · ' + drinkCount(summary.cups),
       drinkCountSummary: (month === today.slice(0, 7) ? t('本月') : locale === 'en' ? calendarDate(month, locale, 'month') : number + t('月')) +
@@ -305,39 +335,6 @@ Page({
       this.watchJournalPictures(dayData.history);
       void this.loadTileMedia(cells);
     });
-  },
-
-  journalDay(day) {
-    const { members } = this.data;
-    const { today, cells } = this.result;
-    const lookup = (id) => members.find((member) => member.id === id)?.name ?? '';
-    const format = (record) => ({
-      ...record, artwork: stockArtwork(record), amountLabel: recordPrice(record),
-      drinker: lookup(record.drinkerId),
-      recorder: record.recorderId === record.drinkerId ? '' : recorderText(lookup(record.recorderId)),
-      ratingLabel: record.rating ? '♥'.repeat(record.rating) : '',
-      details: [record.brand, specText(record.cup), record.volume != null ? record.volume + ' ml' : '', specText(record.sweetness),
-        specText(record.temperature), record.toppings?.split('、').map((part) => specText(part)).join(' · ')]
-        .filter(Boolean).join(' · ')
-    });
-    const history = cells.filter((cell) => cell.date && (cell.date === day || cell.items.length)).slice().reverse()
-      .map((cell) => ({ date: cell.date, title: (cell.date === today ? t('今天 · ') : '') + dayTitle(cell.date), records: cell.items.map(format) }));
-    return { dayLabel: (day === today ? t('今天 · ') : '') + dayTitle(day),
-      entries: history.find(({ date }) => date === day)?.records ?? [], history };
-  },
-
-  renderDay() {
-    const data = this.journalDay(this.data.day);
-    this.setData(data, () => this.watchJournalPictures(data.history));
-  },
-
-  selectDay(event) {
-    const { date } = event.currentTarget.dataset;
-    if (date && date.startsWith(this.data.month + '-') && (!this.data.refreshing || this.data.person === this.data.shownPerson)) {
-      this.setData({ day: date });
-      this.renderDay();
-      if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#date-' + date, duration: 180 });
-    }
   },
 
   selectPerson(event) {
@@ -377,8 +374,9 @@ Page({
       }
       this.setData({ bindingCode: '', message: '', refreshing: true });
       try {
-        await this.client.bindWechat(code);
+        const initialSession = await this.client.bindWechat(code);
         this.setData({ bindingRequired: false, refreshing: false });
+        return this.refresh(initialSession);
       } catch (error) {
         this.report(error, false);
         this.setData({ loginPending: false, refreshing: false });
@@ -413,96 +411,6 @@ Page({
   scrollReview(id) {
     if (id && typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#review-' + id, duration: 0 });
   },
-  onReachBottom() {
-    if (this.data.panel === 'search') return this.moreSearch();
-    if (this.data.panel === 'stats-detail') return this.moreDetail();
-  },
-  moreSearch() {
-    if (this.data.searchNext && !this.data.searchLoading) return this.loadSearch(true, true);
-  },
-  moreDetail() {
-    if (this.data.detailNext && !this.data.detailLoading) return this.loadStatsDetail(true);
-  },
-  loadSearch(keep = false, append = false) {
-    if (keep !== true || !this.searchScope) {
-      const { searchStart, searchEnd, searchQuery, searchPerson } = this.data;
-      this.searchScope = { searchStart, searchEnd, searchQuery, searchPerson };
-      this.reviewSearchId = null;
-      this.setData({ searchRows: null, searchNext: '' });
-    }
-    const { searchStart: start, searchEnd: end, searchPerson: person, searchQuery: query } = this.searchScope;
-    this.setData({ searchFeedback: '' });
-    return this.readHistory('search', { start, end, person, query }, append);
-  },
-  async readHistory(kind, scope, append) {
-    const search = kind === 'search';
-    const panel = search ? 'search' : 'stats-detail';
-    const field = search ? 'searchRows' : 'detailRecords';
-    const next = kind + 'Next', loading = kind + 'Loading';
-    const ticket = this[kind + 'Ticket'] = Symbol(kind);
-    const current = () => this[kind + 'Ticket'] === ticket && this.data.panel === panel;
-    const { start, end, person, query, missing } = scope;
-    const url = '/history?start=' + start + '&end=' + end + '&person=' + person + '&page=1' +
-      (query ? '&q=' + encodeURIComponent(query) : '') + (missing ? '&missing=' + encodeURIComponent(missing) : '');
-    const target = append ? 0 : this.data[field]?.length ?? 0;
-    let cursor = append ? this.data[next] : '';
-    let offset = append ? this.data[field].length : 0;
-    this.setData({ [loading]: true, message: '' });
-    try {
-      do {
-        const data = await this.client.request(url + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
-        if (!current()) return;
-        const records = missing ? data.records.filter((record) => record[missing] == null) : data.records;
-        if (!search) void this.loadDrinkPictures(records);
-        const rows = records.map((record) => {
-          const drinker = this.data.namesById[record.drinkerId];
-          const recorder = record.drinkerId === record.recorderId ? '' : recorderText(this.data.namesById[record.recorderId]);
-          return search ? { id: record.id, date: record.date, drinkName: record.drinkName, drinkerId: record.drinkerId,
-            brand: record.brand, category: record.category, drinker, recorder, artwork: stockArtwork(record),
-            searchMeta: [record.date, record.brand, record.time, recordPrice(record)].filter(Boolean).join(' · ') } :
-            { ...record, drinker, art: stockArtwork(record), price: recordPrice(record), author: recorder };
-        });
-        const delta = offset ? Object.fromEntries(rows.map((row, n) => [field + '[' + (offset + n) + ']', row])) : { [field]: rows };
-        offset += rows.length;
-        cursor = data.next || '';
-        this.setData({ ...delta, [next]: cursor }, () => {
-          if (current() && search && !append && (!cursor || offset >= target) &&
-            this.data.searchRows.some((row) => row.id === this.reviewSearchId)) this.scrollReview(this.reviewSearchId);
-        });
-      } while (cursor && offset < target);
-    } catch (error) {
-      if (current()) this.report(error, false);
-    } finally {
-      if (this[kind + 'Ticket'] === ticket) this.setData({ [loading]: false });
-    }
-  },
-  async openSearchRecord(event) {
-    const { id } = event.currentTarget.dataset;
-    if (!id || this.data.searchOpening) return;
-    const ticket = this.searchTicket;
-    const selection = this.searchRecordTicket = Symbol('search-record');
-    const user = this.data.user?.id;
-    this.setData({ searchOpening: true, message: '' });
-    try {
-      const { record } = await this.client.request('/records/' + id);
-      if (this.data.panel === 'search' && this.searchTicket === ticket && this.searchRecordTicket === selection && this.data.user?.id === user) {
-        this.reviewSearchId = id;
-        await this.openForm(record, record.date, 'search');
-      }
-    } catch (error) {
-      if (this.data.panel === 'search' && this.searchTicket === ticket) this.report(error, false);
-    } finally {
-      if (this.searchRecordTicket === selection) this.setData({ searchOpening: false });
-    }
-  },
-  async jumpSearchDate(event) {
-    const { date } = event.currentTarget.dataset;
-    const person = this.searchScope?.searchPerson ?? this.data.searchPerson;
-    this.setData({ panel: 'journal', day: date, month: date.slice(0, 7), person, searchRows: null });
-    await this.refresh();
-    if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#date-' + date, duration: 180 });
-  },
-
   toggleCalendarTools() { this.setData({ calendarToolsOpen: !this.data.calendarToolsOpen }); },
 
   async openStats() {
@@ -645,13 +553,16 @@ Page({
     });
   },
 
+  lastLibraryBrand(person) {
+    return this.librarySelections?.has(person) ? this.librarySelections.get(person) : '';
+  },
   async openLibrary() {
     this.libraryPageTop = this.pageTop;
     this.libraryTop = this.libraryBrandTop = this.libraryResultsTop = 0;
     this.libraryLimit = libraryBatch;
     this.libraryBrandLimit = brandBatch;
-    this.setData({ panel: 'library', message: '', libraryState: 'loading', library: null, librarySearch: '', librarySearchOpen: false, librarySearchFocus: false, libraryBrand: '',
-      libraryPerson: this.data.user.id, libraryOwn: true, libraryBrandOffset: 0, libraryResultOffset: 0,
+    this.setData({ panel: 'library', message: '', libraryState: 'loading', library: null, librarySearch: '', librarySearchOpen: false, librarySearchFocus: false, libraryBrand: this.lastLibraryBrand(this.data.user.id),
+      libraryPerson: this.data.user.id, libraryOwn: true, libraryBrandOffset: 0, libraryBrandAnchor: '', libraryResultOffset: 0,
       editingBrand: null, template: null }, () => this.scrollEditor());
     return this.loadLibrary();
   },
@@ -661,8 +572,9 @@ Page({
     this.libraryBrandTop = this.libraryResultsTop = 0;
     this.libraryLimit = libraryBatch;
     this.libraryBrandLimit = brandBatch;
-    this.setData({ libraryPerson, libraryOwn: libraryPerson === this.data.user.id,
-      library: null, libraryState: 'loading', libraryBrandOffset: 0, libraryResultOffset: 0, editingBrand: null, template: null });
+    this.librarySearchBrand = this.lastLibraryBrand(libraryPerson);
+    this.setData({ libraryPerson, libraryBrand: this.data.librarySearch.trim() ? null : this.librarySearchBrand, libraryOwn: libraryPerson === this.data.user.id,
+      library: null, libraryState: 'loading', libraryBrandOffset: 0, libraryBrandAnchor: '', libraryResultOffset: 0, editingBrand: null, template: null });
     return this.loadLibrary();
   },
   retryLibrary() {
@@ -673,6 +585,12 @@ Page({
     clearTimeout(this.libraryRetryTimer);
     this.libraryAttempt = attempt;
     const ticket = this.libraryTicket = Symbol('library');
+    clearTimeout(this.libraryPlaceholderTimer);
+    if (!this.data.library) {
+      this.libraryPlaceholderTimer = setTimeout(() => {
+        if (ticket === this.libraryTicket && this.data.panel === 'library' && !this.data.library) this.setData({ librarySlow: true });
+      }, 170);
+    }
     const person = this.data.libraryPerson;
     const current = () => this.libraryTicket === ticket && this.data.panel === 'library' && this.data.libraryPerson === person;
     this.setData({ message: '', libraryState: attempt ? 'retrying' : 'loading' });
@@ -682,14 +600,16 @@ Page({
       const entries = catalogEntries(library);
       const brands = new Map([...library.brands, ...library.personalBrands].map((item) => [item.name, item]));
       const names = new Set([...entries.map(({ brand }) => brand), ...library.personalBrands.filter(({ id }) => id).map(({ name }) => name)]);
-      this.libraryIndex = { catalog: library, entries, brands, names };
-      this.setData({ library: true, libraryState: 'ready', libraryBanner: this.bannerBrands(brands, library.shelf) });
+      this.libraryIndex = { catalog: library, entries, brands, names, pinned: null };
+      clearTimeout(this.libraryPlaceholderTimer);
+      this.setData({ library: true, librarySlow: false, libraryState: 'ready', libraryBanner: this.bannerBrands(brands, library.shelf) });
       this.filterLibrary();
     } catch (error) {
       if (!current() || error.stale) return;
       this.report(error, false);
       if (!current() || this.data.library) return;
-      this.setData({ libraryState: 'error' });
+      clearTimeout(this.libraryPlaceholderTimer);
+      this.setData({ librarySlow: false, libraryState: 'error' });
       let seconds = [5, 8, 0][attempt];
       const tick = () => {
         if (!current()) return;
@@ -703,7 +623,10 @@ Page({
       tick();
     }
   },
-  stashLibraryBrand(event) { this.libraryBrandTop = event.detail.scrollTop; },
+  stashLibraryBrand(event) {
+    this.libraryBrandTop = event.detail.scrollTop;
+    if (this.data.libraryBrandAnchor) this.setData({ libraryBrandAnchor: '' });
+  },
   stashLibraryResults(event) { this.libraryResultsTop = event.detail.scrollTop; },
   openLibraryDetail(event) {
     const item = this.data.libraryRows[Number(event.currentTarget.dataset.index)];
@@ -753,10 +676,20 @@ Page({
     const result = active === null ? (query ? rows : rows.filter(({ brand }) => !shelf.hidden?.includes(brand))) :
       rows.filter((row) => row.brand === active);
     const visible = result.slice(0, this.libraryLimit ?? libraryBatch);
-    const limit = this.libraryBrandLimit ?? brandBatch;
+    const rendered = this.libraryBrandLimit ?? brandBatch;
+    let selectedIndex = names.indexOf(active);
+    const outside = selectedIndex >= rendered;
+    if (outside && !query) index.pinned = active;
+    const pinned = query ? -1 : names.indexOf(index.pinned);
+    if (pinned > 0) {
+      names.unshift(...names.splice(pinned, 1));
+      selectedIndex = names.indexOf(active);
+    }
+    const bringIntoView = outside || (selectedIndex >= 0 && this.data.editingBrand && !this.brandFromManager);
     this.setData({
-      libraryBrand: active, libraryHasMoreBrands: names.length > limit,
-      libraryBrands: names.slice(0, limit).map((name) => ({ name, mark: index.brands.get(name)?.mark, selected: name === active })),
+      libraryBrand: active, libraryHasMoreBrands: names.length > rendered,
+      libraryBrandAnchor: bringIntoView ? 'shelf-brand-' + selectedIndex : '',
+      libraryBrands: names.slice(0, rendered).map((name) => ({ name, mark: index.brands.get(name)?.mark, selected: name === active })),
       libraryTotal: result.length, libraryRows: visible.map((row) => ({
         ...row, art: stockArtwork(row), mark: index.brands.get(row.brand)?.mark, key: libraryKey(row)
       }))
@@ -781,7 +714,6 @@ Page({
     this.selectTemplate(item);
     this.setData({ picking: '', entryBack: 'brand', appliedChoice: true });
     this.syncRecordPreview();
-    this.rememberDraft();
     return pending;
   },
   editLibraryBrand(event) {
@@ -809,14 +741,17 @@ Page({
     try {
       const id = value.id;
       const { brand } = await this.client.request('/brands' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', { name: value.name });
-      const original = this.libraryIndex.catalog.personalBrands.find((item) => item.id === id);
+      const original = id && this.libraryIndex.catalog.personalBrands.find((item) => item.id === id);
       if (this.brandFromManager) {
         if (original) {
           const substitute = (name) => name === original.name ? brand.name : name;
           this.brandManager.order = this.brandManager.order.map(substitute);
           this.brandManager.hidden = this.brandManager.hidden.map(substitute);
         } else this.brandManager.order.push(brand.name);
-      } else this.setData({ librarySearch: '', libraryBrand: brand.name });
+      } else {
+        this.libraryBrandTop = this.libraryResultsTop = 0;
+        this.setData({ librarySearch: '', libraryBrand: brand.name, libraryBrandOffset: 0, libraryResultOffset: 0 });
+      }
       await this.loadLibrary(true);
       this.cancelBrand();
     } catch (error) { this.report(error, false); }
@@ -843,7 +778,9 @@ Page({
   filterLibraryBrand(event) {
     this.libraryLimit = libraryBatch;
     this.libraryResultsTop = 0;
-    this.setData({ libraryBrand: event.currentTarget.dataset.all ? null : event.currentTarget.dataset.brand, libraryResultOffset: 0 });
+    const libraryBrand = event.currentTarget.dataset.all ? null : event.currentTarget.dataset.brand;
+    if (!this.data.librarySearch.trim()) (this.librarySelections ??= new Map()).set(this.data.libraryPerson, libraryBrand);
+    this.setData({ libraryBrand, libraryResultOffset: 0 });
     this.filterLibrary();
   },
   editTemplate(event, top = this.pageTop) {
@@ -1037,7 +974,7 @@ Page({
     });
     await Promise.all([this.refresh(), photoBack === 'album' && this.loadAlbum(true)]);
     if (this.data.panel === 'journal' && photoRecord) {
-      wx.pageScrollTo?.({ selector: '#date-' + photoRecord.date, duration: 0 });
+      this.showJournalDate(photoRecord.date, 0);
     }
     wx.showToast({ title: t(message), icon: 'success' });
   },
@@ -1285,7 +1222,14 @@ Page({
   openWater() {
     if (!this.data.user || this.data.busy) return;
     try { this.waterRequest = wx.getStorageSync(waterKey(this.data.user.id)); } catch { this.waterRequest = null; }
-    const amount = this.waterRequest?.amount ?? 100;
+    const pending = this.waterRequest;
+    if (pending && (pending.owner !== this.data.user.id || !Number.isInteger(pending.amount) || pending.amount < 1 || pending.amount > 5000)) {
+      this.clearWaterRequest(this.data.user.id);
+    }
+    this.waterGoalDirty = false;
+    let recent;
+    try { recent = wx.getStorageSync('mica:water-preset:' + this.data.user.id); } catch {}
+    const amount = this.waterRequest?.amount ?? (quickWaterAmounts.includes(recent) ? recent : 100);
     this.setData({ panel: 'water', waterBack: this.data.panel === 'account' ? 'account' : 'journal', waterDate: this.waterRequest?.date ?? dateToday(), waterAmount: amount,
       waterScale: this.data.waterAmounts.includes(amount) ? amount : 100, waterManualOpen: Boolean(this.waterRequest),
       waterGoalOpen: false, waterInfo: null, waterReceipt: null, waterFeedback: '', waterGoal: '', message: '' });
@@ -1297,16 +1241,22 @@ Page({
     if (this.data.busy) return;
     const { field, value } = event.currentTarget.dataset;
     const next = value ?? event.detail.value;
+    if (field === 'waterGoal') this.waterGoalDirty = true;
     this.setData({ [field]: next });
     if (field === 'waterAmount' && this.data.waterAmounts.includes(Number(next))) this.setData({ waterScale: Number(next) });
     if (field === 'waterDate') return this.loadWater();
   },
   toggleWaterOptions(event) {
+    if (this.data.busy) return;
     const { field } = event.currentTarget.dataset;
+    if (field === 'waterGoalOpen' && this.data.waterGoalOpen) {
+      this.waterGoalDirty = false;
+      this.setData({ waterGoal: this.data.waterInfo?.goal ?? '' });
+    }
     this.setData({ [field]: !this.data[field] });
   },
   setWaterInfo(info) {
-    this.setData({ waterInfo: info, waterGoal: info.goal, waterPercent: Math.round(info.total / info.goal * 100),
+    this.setData({ waterInfo: info, ...(!this.waterGoalDirty && { waterGoal: info.goal }), waterPercent: Math.round(info.total / info.goal * 100),
     waterRemaining: Math.max(0, info.goal - info.total), waterLoading: false });
     if (this.data.waterReceipt && !info.records.some(({ id }) => id === this.data.waterReceipt.id)) {
       this.setData({ waterReceipt: null, waterFeedback: '' });
@@ -1317,7 +1267,7 @@ Page({
     const ticket = this.waterTicket = Symbol();
     const current = () => this.waterTicket === ticket && this.data.user?.id === user.id &&
       this.data.waterDate === date && this.data.panel === 'water';
-    if (waterInfo?.date !== date) this.setData({ waterInfo: null, waterGoal: '', waterReceipt: null, waterFeedback: '' });
+    if (waterInfo?.date !== date) this.setData({ waterInfo: null, waterReceipt: null, waterFeedback: '' });
     this.setData({ waterRetry: false, waterLoading: !this.data.waterInfo, message: '' });
     try {
       const info = await this.client.request('/water?date=' + date);
@@ -1354,12 +1304,15 @@ Page({
       let info;
       try { info = await this.client.request('/water', 'POST', pending); }
       catch (error) {
-        if (error.status === 409) this.clearWaterRequest(owner);
+        if (error.status === 409 || error.status === 422) this.clearWaterRequest(owner);
         throw error;
       }
       this.clearWaterRequest(owner);
       if (!current()) return;
       this.setWaterInfo(info);
+      if (quickWaterAmounts.includes(amount)) {
+        try { wx.setStorageSync('mica:water-preset:' + owner, amount); } catch {}
+      }
       this.setData({ waterReceipt: info.records.find(({ id }) => id === owner + ':' + pending.requestId) ?? null,
         waterFeedback: t('已记 {amount} ml').replace('{amount}', amount), ...(manual ? { waterManualOpen: false } : {}) },
       () => { if (manual) wx.pageScrollTo?.({ selector: '.water-quick', duration: 0 }); });
@@ -1373,6 +1326,7 @@ Page({
     return this.changeWater(async ({ current }) => {
       const preferences = await this.client.request('/preferences', 'PUT', { waterGoal: Number(this.data.waterGoal) });
       if (!current()) return;
+      this.waterGoalDirty = false;
       this.setData({ preferences, waterGoalOpen: false });
       if (this.data.waterInfo) this.setWaterInfo({ ...this.data.waterInfo, goal: preferences.waterGoal });
       else await this.loadWater();
@@ -1543,23 +1497,31 @@ Page({
   openForm(record, date, backPanel = 'journal', returnDay = '', person, stored, slot = 'new') {
     if (!this.data.user) return;
     const prefix = 'mica:draft:' + this.data.user.id + ':';
-    const key = prefix + (record?.id ?? slot);
-    const paused = {};
+    const paused = Object.create(null);
     if (stored === undefined) {
       try {
-        if (record) stored = wx.getStorageSync(key);
-        else for (const name of ['new', 'quick']) {
-          const draft = wx.getStorageSync(prefix + name);
-          if (draft?.values && hasDraftContent(draft)) paused[name] = draft;
+        if (record) stored = wx.getStorageSync(prefix + record.id);
+        else {
+          const slots = ['new', 'quick'];
+          for (const key of wx.getStorageInfoSync?.().keys ?? []) {
+            if (key.startsWith(prefix + 'quick-')) slots.push(key.slice(prefix.length));
+          }
+          for (const name of slots) {
+            const draft = wx.getStorageSync(prefix + name);
+            if (draft?.values && hasDraftContent(draft)) paused[name] = draft;
+          }
         }
       } catch { stored = null; }
     }
+    const requestId = stored?.requestId ?? requestIdentifier();
+    if (slot === 'quick' && paused.quick) slot = 'quick-' + requestId;
+    const key = prefix + (record?.id ?? slot);
     const pausedDraft = paused[slot];
     const initial = this.initialValues(record, date);
     if (person && !record) initial.drinkerId = person;
     const hasConflict = Boolean(record && stored?.values && stored.version !== record.version);
     this.edit = {
-      key, record, backPanel, returnDay, person, requestId: stored?.requestId ?? requestIdentifier(), latest: hasConflict ? record : null,
+      key, record, backPanel, returnDay, person, requestId, latest: hasConflict ? record : null,
       draftVersion: hasConflict ? stored.version : record?.version,
       photo: stored?.photo, startedOn: stored?.startedOn ?? date, currencyStart: stored?.currencyStart ?? initial.currency,
       ratingEdited: stored?.ratingEdited ?? Boolean(stored?.values?.rating), pickerOffsets: new Map(), pausedDraft, paused
@@ -1568,7 +1530,10 @@ Page({
       panel: 'edit', loginReceipt: false, fromLibrary: backPanel === 'library' || backPanel === 'library-detail', fromStatsDetail: backPanel === 'stats-detail', savedDrink: null, customTaste: null, nameMissing: false, showIdentity: Boolean(record) || !stored?.values?.drinkName, showRecipe: false, entryCustomCup: false, picking: record || stored?.values ? '' : 'brand', entryBack: 'brand',
       entryDate: date, appliedChoice: false, resumed: !record && Boolean(stored?.values),
       resumableDraft: paused.new ? { name: paused.new.values.drinkName, date: paused.new.values.date } : null,
-      quickDraft: paused.quick ? { name: paused.quick.values.drinkName, date: paused.quick.values.date } : null,
+      quickDrafts: Object.keys(paused).filter((name) => name.startsWith('quick')).map((slot) => {
+        const { drinkName, date, drinkerId } = paused[slot].values;
+        return { slot, name: drinkName, date, drinker: this.data.namesById[drinkerId] ?? '' };
+      }),
       brandChangeOnly: false, brandLimit: brandBatch,
       pickedBrand: '', brandSearch: '', brandIndex: '', drinkSearch: '', customBrand: '', pickerItems: [], allPickerItems: [],
       activeTemplate: null, cups: defaultCups, showRecordMore: this.data.preferences?.recordStyle === 'classic', entryPhoto: stored?.photo?.preview ?? '', photoPending: Boolean(stored?.photo),
@@ -1584,7 +1549,7 @@ Page({
 
   resumeNewDraft(event) {
     const edit = this.edit;
-    const slot = event?.currentTarget?.dataset?.slot === 'quick' ? 'quick' : 'new';
+    const slot = event?.currentTarget?.dataset?.slot || 'new';
     const draft = edit?.paused?.[slot];
     if (!draft || this.data.busy || this.data.picking !== 'brand') return;
     return this.openForm(null, this.data.entryDate, edit.backPanel, edit.returnDay, edit.person, draft, slot);
@@ -1621,7 +1586,7 @@ Page({
     if (this.edit.pausedDraft && !hasDraftContent(snapshot)) return;
     if (this.edit.pausedDraft) {
       this.edit.pausedDraft = null;
-      this.setData(this.edit.key.endsWith(':quick') ? { quickDraft: null } : { resumableDraft: null });
+      this.setData({ resumableDraft: null });
     }
     try {
       wx.setStorageSync(this.edit.key, snapshot);
@@ -1694,6 +1659,7 @@ Page({
   },
 
   changeField(event) {
+    if (!this.edit || this.data.savingDrink) return;
     const { field } = event.currentTarget.dataset;
     if (!['drinkName', 'brand', 'cup', 'amount', 'notes', 'date', ...specFields].includes(field)) return;
     if (field === 'cup' && this.data.catalogLoading) return;
@@ -1723,7 +1689,7 @@ Page({
   },
 
   chooseCup(event) {
-    if (this.data.catalogLoading) return;
+    if (!this.edit || this.data.busy || this.data.catalogLoading) return;
     const draft = { ...this.data.draft, cup: event.currentTarget.dataset.cup };
     if (draft.cup !== this.data.draft.cup) {
       this.clearNutritionReference(draft, 'cup');
@@ -1741,7 +1707,11 @@ Page({
     const rating = this.edit?.record || this.edit?.ratingEdited ? this.data.draft.rating : '';
     const pictureId = !this.edit.record && this.data.activeTemplate?.pictureId === this.data.draft.pictureId ? '' : this.data.draft.pictureId;
     this.edit.catalog = this.edit.choices = null;
-    this.setData({ draft: { ...this.data.draft, drinkerId, rating, pictureId }, catalog: emptyCatalog(), catalogReady: false, suggestions: [], brandTiles: [], brandLetters: [], brandSearch: '', brandIndex: '', brandLimit: brandBatch, activeTemplate: null, cups: defaultCups, picking: this.data.picking ? 'brand' : '' });
+    this.edit.pickerOffsets.clear();
+    this.setData({ draft: { ...this.data.draft, drinkerId, rating, pictureId }, catalog: emptyCatalog(), catalogReady: false,
+      suggestions: [], brandTiles: [], brandLetters: [], brandSearch: '', brandIndex: '', brandLimit: brandBatch,
+      pickedBrand: null, pickedMark: null, drinkSearch: '', customBrand: '', pickerItems: [], allPickerItems: [],
+      activeTemplate: null, cups: defaultCups, picking: this.data.picking ? 'brand' : '' });
     this.rememberDraft();
     this.syncRecordPreview();
     return this.fetchCatalog();
@@ -1826,6 +1796,7 @@ Page({
   },
 
   useChoice(event) {
+    if (!this.edit || this.data.busy) return;
     const { index, recent } = event.currentTarget.dataset;
     const isRecent = recent === true || recent === 'true';
     const item = (isRecent ? this.data.catalog.recent : this.data.suggestions)[Number(index)];
@@ -1917,6 +1888,14 @@ Page({
   },
 
   restorePicker(stage) {
+    if (stage === 'drink' && this.data.pickedBrand !== this.data.draft.brand) {
+      const { brand } = this.data.draft;
+      const catalog = this.edit?.catalog;
+      if (catalog && (!brand || catalog.brands.some((item) => item.name === brand)) && !catalog.shelf?.hidden?.includes(brand)) {
+        return this.showBrandMenu(brand);
+      }
+      stage = 'brand';
+    }
     const top = this.edit?.pickerOffsets?.get(this.pickerOffsetKey(stage)) ?? 0;
     this.setData({ picking: stage, editorMessage: '' }, () => this.scrollEditor(top));
   },
@@ -1969,9 +1948,14 @@ Page({
   },
 
   pickBrand(event) {
+    if (!this.edit || this.data.busy) return;
     const brand = event.currentTarget.dataset.brand;
     if (this.data.brandChangeOnly) return this.finishBrandChange(brand);
     this.rememberPickerOffset();
+    this.showBrandMenu(brand);
+  },
+
+  showBrandMenu(brand) {
     const item = this.edit?.catalog?.brands.find((entry) => entry.name === brand);
     const items = [...(this.edit?.choices?.values() ?? [])].filter((entry) => entry.brand === brand)
       .map((entry) => ({ ...entry, art: stockArtwork(entry), pictureLabel: productPictureLabel(entry) }));
@@ -1992,6 +1976,7 @@ Page({
   },
 
   pickDrink(event) {
+    if (!this.edit || this.data.busy) return;
     const item = this.data.pickerItems[Number(event.currentTarget.dataset.index)];
     if (!item) return;
     this.rememberPickerOffset();
@@ -2013,6 +1998,7 @@ Page({
   },
 
   manualEntry(event) {
+    if (!this.edit || this.data.busy) return;
     const mode = event.currentTarget.dataset.mode;
     if (mode === 'custom') {
       this.setData({ picking: 'custom', customBrand: this.data.brandSearch.trim() || this.data.customBrand, editorMessage: '' });
@@ -2147,10 +2133,9 @@ Page({
       this.setData({ person: 'all' });
       await this.refresh();
     }
-    if (!this.data.history?.some((day) => day.date === saved.date)) return;
-    this.setData({ savedDrink: null }, () => {
-      if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#date-' + saved.date, duration: 180 });
-    });
+    if (this.data.panel !== 'journal' || !saved.date.startsWith(this.data.month + '-')) return;
+    this.setData({ savedDrink: null });
+    this.showJournalDate(saved.date);
   },
 
   askDelete() {

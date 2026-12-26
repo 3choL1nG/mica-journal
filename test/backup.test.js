@@ -51,4 +51,12 @@ test('operator tools back up and restore both accounts, active/deleted history a
   assert.equal(cli(['restore-backup', backup, dbFile]).status, 1);
   assert.equal(cli(['restore-backup', backup, destination]).status, 1);
   assert.equal(readSession(db, token, 'web').id, 'a');
+  const before = cli(['retention-report']);
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(JSON.parse(before.stdout).expiredRecords, 0);
+  db.prepare('UPDATE records SET deleted_at=? WHERE deleted_at IS NOT NULL').run(Date.now() - 31 * 86400000);
+  const expired = cli(['retention-report']);
+  assert.equal(expired.status, 0, expired.stderr);
+  assert.deepEqual(JSON.parse(expired.stdout), { expiredRecords: 1, photos: 0, stickers: 0, mediaBytes: 0 });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM records').get().n, 2);
 });

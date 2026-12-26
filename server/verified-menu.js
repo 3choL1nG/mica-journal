@@ -1,3 +1,6 @@
+import { gapMenu } from './menu-gap-1226.js';
+import { extraMenu } from './menu-extra-1226.js';
+import { regionalMenu } from './menu-1226.js';
 import { decemberMenu } from './menu-1216.js';
 import { menuAdditions } from './menu-additions.js';
 import { teaMenuAdditions } from './tea-menu-additions.js';
@@ -55,7 +58,10 @@ export const verifiedMenu = [
   ...extraVerifiedTea,
   ...extraVerifiedCoffee,
   ...expandedReferenceMenu,
-  ...decemberMenu
+  ...decemberMenu,
+  ...extraMenu,
+  ...regionalMenu,
+  ...gapMenu
 ].map(({ art, imageSource, ...item }) => item);
 
 // 中国区品牌营养计算器的已选配方快照，显示值为官方估算。

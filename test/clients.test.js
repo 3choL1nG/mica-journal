@@ -27,6 +27,7 @@ function mountMini(origin, openIdCode, { token, legacy = false } = {}) {
       const path = address.pathname;
       requests.push(path + address.search);
       if (legacy && path === '/api/session') address.search = '';
+      if (legacy && path === '/api/wechat') delete data.include;
       const pause = path === '/api/catalog' ? catalogGate : path === '/api/directory' ? directoryGate : undefined;
       if (path === '/api/catalog') catalogGate = undefined;
       if (path === '/api/directory') directoryGate = undefined;
@@ -50,6 +51,7 @@ function mountMini(origin, openIdCode, { token, legacy = false } = {}) {
     compressImage({ success }) { success({ tempFilePath: 'wxfile://compressed.png' }); },
     getFileSystemManager() { return { readFile({ success }) { success({ data: imageFixture }); } }; },
     getStorageSync(key) { return stored.get(key); },
+    getStorageInfoSync() { return { keys: [...stored.keys()] }; },
     setStorageSync(key, value) { stored.set(key, structuredClone(value)); },
     removeStorageSync(key) { stored.delete(key); },
     showToast() {},
@@ -118,8 +120,9 @@ test('mini renders the initial calendar in one authorized read and recovers old 
   const session = '/api/session?include=month';
   for (const [options, expected] of [
     [{ token }, [session]],
-    [{}, ['/api/wechat', session]],
-    [{ token: 'x'.repeat(43) }, [session, '/api/wechat', session]],
+    [{}, ['/api/wechat']],
+    [{ token: 'x'.repeat(43) }, [session, '/api/wechat']],
+    [{ legacy: true }, ['/api/wechat', session, '/api/month?month=' + today().slice(0, 7) + '&person=all']],
     [{ token, legacy: true }, [session, '/api/month?month=' + today().slice(0, 7) + '&person=all']]
   ]) {
     const { page, requests } = mountMini(address, 'startup_fixture', options);
@@ -162,7 +165,7 @@ test('mini login offers the code only during an open binding window', async (t) 
     await new Promise((done) => server.close(done));
     db.close();
   });
-  const { page } = mountMini(`http://127.0.0.1:${server.address().port}`, 'synthetic_mumu_code');
+  const { page, requests } = mountMini(`http://127.0.0.1:${server.address().port}`, 'synthetic_mumu_code');
   await page.refresh();
   assert.equal(page.data.panel, 'blocked');
   assert.equal(page.data.bindingRequired, false);
@@ -179,6 +182,7 @@ test('mini login offers the code only during an open binding window', async (t) 
   await page.retry();
   assert.equal(page.data.panel, 'journal');
   assert.equal(page.data.user.name, '团子');
+  assert.equal(requests.filter(path => path.startsWith('/api/session')).length, 0);
   assert.equal(page.data.bindingRequired, false);
   assert.equal(page.data.bindingCode, '');
 });
@@ -871,6 +875,13 @@ test('mini page records for the other member, and browser reads, edits and reloa
       await rail.tap();
       assert.equal(await rail.getAttribute('aria-pressed'), 'true');
       assert.equal(await mobile.locator('.brand-groups [data-pick-brand]').count(), count);
+      await mobile.locator('.brand-groups').evaluate(async (groups) => {
+        const box = groups.getBoundingClientRect();
+        await Promise.all([...groups.querySelectorAll('img')].filter(img => {
+          const rect = img.getBoundingClientRect();
+          return rect.bottom > box.top && rect.top < box.bottom;
+        }).map(img => img.decode()));
+      });
       await mobile.screenshot({ path: join(captures, 'brands.png') });
       await mobile.locator('[data-pick-brand="瑞幸咖啡"]').click();
       const imageFits = await mobile.locator('.drink-option').first().evaluate(async (card) => {
@@ -879,6 +890,11 @@ test('mini page records for the other member, and browser reads, edits and reloa
         return image.getBoundingClientRect().bottom <= card.querySelector('strong').getBoundingClientRect().top;
       });
       assert.equal(imageFits, true);
+      await mobile.locator('#entry-workspace').evaluate(async (workspace) => {
+        await Promise.all(workspace.getAnimations().map(a => a.finished));
+      });
+      const last = await mobile.locator('.drink-option').nth(4).boundingBox();
+      assert.ok(last.x + last.width <= mobile.viewportSize().width);
       await mobile.screenshot({ path: join(captures, 'drinks.png') });
       await mobile.getByRole('button', { name: '关闭表单', exact: true }).click();
     }
@@ -1440,6 +1456,7 @@ test('mini page records for the other member, and browser reads, edits and reloa
   const { page: second } = mountMini(origin, 'synthetic_code_b');
   await second.refresh();
   assert.equal(second.data.user.name, '团子');
+  if (second.data.historyMore) second.onReachBottom();
   assert.ok(second.data.entries.some((entry) => entry.id === record.id));
   await second.openToday();
   await second.chooseDrinker(tap({ id: 'a' }));
@@ -1510,12 +1527,12 @@ test('mini page records for the other member, and browser reads, edits and reloa
   assert.match(unbound.data.message, /没有绑定/);
 });
 
-async function auditMini(t) {
+async function auditMini(t, reminder) {
   const db = openStore(':memory:');
   for (const id of ['a', 'b']) setMember(db, id, {
     username: 'fixture-' + id, password: 'fixture-test-1216', name: id === 'a' ? '小橘' : '团子', openid: 'openid_demo_' + id
   });
-  const server = makeServer({ db, origin: 'http://localhost', exchangeWx: async (code) => 'openid_' + code });
+  const server = makeServer({ db, reminder, origin: 'http://localhost', exchangeWx: async (code) => 'openid_' + code });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const mini = mountMini('http://127.0.0.1:' + server.address().port, 'demo_a');
@@ -1623,6 +1640,11 @@ test('mini pages same-day records without gaps and shares one member breakdown r
   await page.refresh();
   const cell = page.data.cells.find((item) => item.date === today());
   assert.equal(cell.count, 87);
+  assert.equal(page.data.history.flatMap((group) => group.records).length, 6);
+  assert.equal(page.data.history.find((group) => group.date === today()).total, 87);
+  for (let i = 0; i < 6 && page.data.historyMore; i++) page.moreJournal();
+  assert.equal(page.data.historyMore, false);
+  assert.deepEqual(page.data.history.flatMap((group) => group.records.map((row) => row.id)), ids);
   assert.equal(cell.marks.length, 2);
   assert.deepEqual(cell.marks[0].owners, ['a', 'b']);
   assert.match(cell.spoken, /古茗/);
@@ -1662,4 +1684,234 @@ test('editing ownership and a custom drink creates the same usable personal cata
     assert.equal(other.templates[0].variants[0].cup, '大杯');
     assert.equal(getCatalog(db, 'a').templates[0].brand, '自填甲');
   } finally { db.close(); }
+});
+
+test('mini rebuilds the selected brand menu for the new drinker on back', async (t) => {
+  const { page, db } = await auditMini(t);
+  for (const id of ['a', 'b']) createRecord(db, { id }, {
+    requestId: 'member-menu-' + id + '-fixture', drinkerId: id, date: today(), brand: '共同店', drinkName: id + '的特调'
+  });
+  await page.openToday();
+  page.pickBrand(tap({ brand: '共同店' }));
+  page.searchDrink({ detail: { value: 'a的' } });
+  page.pickDrink(tap({ index: 0 }));
+  await page.chooseDrinker(tap({ id: 'b' }));
+  page.backEntry();
+  assert.equal(page.data.picking, 'drink');
+  assert.equal(page.data.drinkSearch, '');
+  assert.deepEqual(page.data.pickerItems.map((row) => row.drinkName), ['b的特调']);
+  page.pickDrink(tap({ index: 0 }));
+  assert.equal(page.data.draft.drinkerId, 'b');
+  assert.equal(page.data.draft.drinkName, 'b的特调');
+  page.changeField(change('brand', '新手填品牌'));
+  await page.chooseDrinker(tap({ id: 'a' }));
+  page.backEntry();
+  assert.equal(page.data.picking, 'brand');
+  assert.deepEqual(page.data.pickerItems, []);
+});
+
+test('mini restores each edited library draft separately and ignores unedited previews', async (t) => {
+  const { page, stored } = await auditMini(t);
+  await page.openLibrary();
+  const preview = async (index, note) => {
+    page.openLibraryDetail(tap({ index }));
+    await page.recordLibraryItem(tap({}));
+    if (note) page.changeField(change('notes', note));
+    await page.closePanel();
+    await page.closePanel();
+  };
+  await preview(0, '保留第一杯');
+  await preview(1);
+  await preview(1, '保留第二杯');
+  assert.equal(stored.get('mica:draft:a:quick').values.notes, '保留第一杯');
+  await page.openNavEntry();
+  assert.equal(page.data.quickDrafts.length, 2);
+  await page.resumeNewDraft(tap(page.data.quickDrafts.find(({ slot }) => slot !== 'quick')));
+  assert.equal(page.data.draft.notes, '保留第二杯');
+  await page.saveRecord();
+  await page.openNavEntry();
+  assert.equal(page.data.quickDrafts.length, 1);
+  await page.resumeNewDraft(tap(page.data.quickDrafts[0]));
+  assert.equal(page.data.draft.notes, '保留第一杯');
+  page.discardNewDraft();
+  assert.equal([...stored.keys()].filter((key) => key.startsWith('mica:draft:a:quick')).length, 0);
+});
+
+test('mini freezes extended inputs, size and tags while saving', async (t) => {
+  const { page, db, stored } = await auditMini(t);
+  await page.openToday();
+  page.enterManual('测试店', 'brand', '测试茶');
+  page.toggleRecordMore();
+  page.changeField(change('place', '保存前'));
+  const before = structuredClone(page.data.draft);
+  const pending = page.saveRecord();
+  assert.equal(page.data.busy, true);
+  page.changeField(change('place', '保存中'));
+  page.chooseCup(tap({ cup: '大杯' }));
+  page.applyTag(tap({ field: 'toppings', tag: '珍珠' }));
+  assert.deepEqual(page.data.draft, before);
+  await pending;
+  assert.equal(stored.has('mica:draft:a:new'), false);
+  assert.equal(JSON.parse(db.prepare('SELECT details FROM records').get().details).place, '保存前');
+});
+
+test('mini reloads search and statistics after a shared record crosses the page boundary', async (t) => {
+  const { page, db } = await auditMini(t);
+  const { changeRecord } = await import('../server/store.js');
+  const body = { date: '2026-12-04', drinkerId: 'a', drinkName: '边界饮品' };
+  for (let i = 0; i < 45; i++) createRecord(db, { id: 'a' }, { ...body, requestId: 'rolling-boundary-fixture-' + i });
+  const range = { start: '2026-12-01', end: '2026-12-10', person: 'all' };
+  for (const [kind, panel, field, date] of [
+    ['search', 'search', 'searchRows', '2026-12-03'], ['detail', 'stats-detail', 'detailRecords', '2026-12-05']
+  ]) {
+    page.setData({ panel });
+    await page.readHistory(kind, range, false);
+    const id = page.data[field][39].id;
+    const { record } = await page.client.request('/records/' + id);
+    changeRecord(db, id, { ...body, date, version: record.version });
+    await page.readHistory(kind, range, true);
+    assert.equal(page.data[field].length, 45);
+    assert.equal(new Set(page.data[field].map((item) => item.id)).size, 45);
+    assert.equal(page.data[field].find((row) => row.id === id).date, date);
+    assert.equal(page.data[kind + 'Next'], '');
+  }
+});
+
+test('mini ignores pending catalog reads after writes and anchors a newly created brand', async (t) => {
+  const { page } = await auditMini(t);
+  await page.openLibrary();
+  const request = page.client.request.bind(page.client);
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  let held = false;
+  page.client.request = async (...args) => {
+    const data = await request(...args);
+    if (!held && args[0].startsWith('/catalog?')) {
+      held = true;
+      arrived.resolve();
+      await release.promise;
+    }
+    return data;
+  };
+  const pending = page.refreshVisible();
+  await arrived.promise;
+  page.editLibraryBrand(tap({}));
+  page.brandName(change('name', '最末自建店'));
+  const load = page.loadLibrary.bind(page);
+  page.loadLibrary = (...args) => {
+    const result = load(...args);
+    release.resolve();
+    return result;
+  };
+  await Promise.all([pending, page.saveLibraryBrand()]);
+  assert.equal(page.libraryIndex.brands.has('最末自建店'), true);
+  assert.equal(page.data.libraryBrand, '最末自建店');
+  assert.deepEqual(page.data.libraryBrands.filter((item) => item.selected).map((item) => item.name), ['最末自建店']);
+  assert.equal(page.data.libraryBrandAnchor, 'shelf-brand-' + page.data.libraryBrands.findIndex((item) => item.selected));
+});
+
+test('mini verifies reminder time on refresh and detects a change during subscription', async (t) => {
+  const { page, db } = await auditMini(t, { templateId: 'mock-only' });
+  await page.openWater();
+  await page.openReminders();
+  page.reminderField(change('reminderAt', '10:00'));
+  await page.saveReminderTime();
+  savePreferences(db, 'a', { reminderAt: '15:30' });
+  await page.refreshVisible();
+  assert.equal(page.data.reminderAt, '15:30');
+  wx.requestSubscribeMessage = ({ success }) => {
+    savePreferences(db, 'a', { reminderAt: '16:00' });
+    success({ 'mock-only': 'accept' });
+  };
+  page.reminderField(change('reminderDate', today(new Date(Date.now() + 86400000))));
+  await page.subscribeReminder();
+  assert.equal(page.data.reminderAt, '16:00');
+  assert.equal(page.data.reminderJobs.length, 0);
+  assert.match(page.data.message, /重新确认/);
+  await page.subscribeReminder();
+  assert.equal(page.data.reminderJobs[0].clock, '16:00');
+  assert.match(page.data.message, /16:00/);
+});
+
+test('mini protects an unfinished water goal and drops rejected amounts while preserving uncertain retries', async (t) => {
+  const { page, setOffline } = await auditMini(t);
+  const pending = page.openWater();
+  page.toggleWaterOptions(tap({ field: 'waterGoalOpen' }));
+  page.waterField(change('waterGoal', '2200'));
+  await pending;
+  assert.equal(page.data.waterGoal, '2200');
+  await page.refreshVisible();
+  assert.equal(page.data.waterGoal, '2200');
+  await page.updateWaterGoal();
+  assert.equal(page.data.waterInfo.goal, 2200);
+  page.waterField(change('waterAmount', '9999'));
+  await page.saveWater();
+  assert.match(page.data.message, /饮水量/);
+  assert.equal(page.waterRequest, null);
+  await page.closePanel();
+  await page.openWater();
+  assert.equal(page.data.waterAmount, 100);
+  assert.equal(page.data.waterManualOpen, false);
+  page.waterField(change('waterAmount', '190'));
+  setOffline(true);
+  await page.saveWater();
+  const pendingId = page.waterRequest.requestId;
+  setOffline(false);
+  await page.closePanel();
+  await page.openWater();
+  assert.equal(page.data.waterAmount, 190);
+  assert.equal(page.waterRequest.requestId, pendingId);
+});
+
+test('mini reuses public menu across members and remembers each brand separately', async (t) => {
+  const { page, requests } = await auditMini(t);
+  await page.openLibrary();
+  page.filterLibraryBrand(tap({ brand: '瑞幸咖啡' }));
+  await page.selectLibraryPerson(tap({ person: 'b' }));
+  assert.equal(page.data.libraryBrand, '');
+  assert.ok(page.libraryIndex.brands.has('瑞幸咖啡'));
+  assert.ok(requests.some(path => path.startsWith('/api/catalog?person=b&view=mobile&known=')));
+  page.filterLibraryBrand(tap({ brand: '喜茶' }));
+  await page.selectLibraryPerson(tap({ person: 'a' }));
+  assert.equal(page.data.libraryBrand, '瑞幸咖啡');
+  await page.closePanel();
+  await page.openLibrary();
+  assert.equal(page.data.libraryBrand, '瑞幸咖啡');
+  await page.selectLibraryPerson(tap({ person: 'b' }));
+  assert.equal(page.data.libraryBrand, '喜茶');
+  assert.equal(requests.filter(path => path.startsWith('/api/catalog?')).length, 2);
+});
+
+test('mini opens an older search date outside the first calendar batch and keeps every intervening date', async (t) => {
+  const { db, page } = await auditMini(t);
+  const month = today().slice(0, 7);
+  for (let n = 1; n <= 22; n++) {
+    createRecord(db, { id: 'a' }, { date: month + '-' + String(n).padStart(2, '0'), drinkerId: 'a',
+      drinkName: '饮品' + n, requestId: 'journal-date-fixture-' + n });
+  }
+  await page.refresh();
+  assert.equal(page.data.history.flatMap(row => row.records).length, 6);
+  page.openSearch();
+  await page.jumpSearchDate(tap({ date: month + '-02' }));
+  assert.equal(page.data.entries[0].drinkName, '饮品2');
+  assert.equal(page.data.history.flatMap(row => row.records).length, 22);
+});
+
+test('brand manager searches and moves a brand directly without changing other positions or duplicating entries', async (t) => {
+  const { page } = await auditMini(t);
+  await page.openLibrary();
+  page.openBrandManagement();
+  assert.equal(page.data.managerRows.length, 24);
+  const order = page.brandManager.order.slice();
+  const brand = order.at(-1);
+  page.searchManagedBrands({ detail: { value: brand } });
+  const original = { showActionSheet: wx.showActionSheet, showModal: wx.showModal };
+  t.after(() => Object.assign(wx, original));
+  wx.showActionSheet = ({ itemList, success }) => success({ tapIndex: itemList.indexOf('移动到指定位置') });
+  wx.showModal = ({ success }) => success({ confirm: true, content: '2' });
+  page.managedActions(tap({ brand }));
+  order.splice(1, 0, order.pop());
+  assert.deepEqual(page.brandManager.order, order);
+  assert.equal(page.data.managerRows.find(row => row.name === brand).position, 2);
+  await page.saveBrandManagement();
+  assert.equal(page.data.libraryBrands[1].name, brand);
 });

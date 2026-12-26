@@ -1,3 +1,4 @@
+/* Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439 */
 /* Lucian UX/UI Prompt #431 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#431 */
 /* Lucian UX/UI Prompt #090 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#090 */
 /* Lucian UX/UI Prompt #041 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#041 */
@@ -178,7 +179,7 @@ SOFTWARE.
 .recent-choices,.record-preview{background:#f0e7d5;border-radius:13rpx;padding:12rpx 15rpx}
 .theme-night .recent-choices,.theme-night .record-preview{background:#4c3d34}
 .record-preview{display:flex;align-items:center;gap:13rpx;margin-bottom:16rpx}
-.rating-choice{background:transparent;border:1px solid #d9cfb9;border-radius:11rpx;font-size:37rpx;font-weight:700;color:#99475a;padding:2rpx 8rpx;min-width:59rpx;min-height:61rpx;line-height:1.4}
+.rating-choice{background:transparent;border:1px solid #d9cfb9;border-radius:11rpx;font-size:37rpx;font-weight:700;color:#99475a;padding:0;min-width:44px;min-height:44px;line-height:1.4}
 .rating-choice.selected{background:#f6dbdb;border-color:#99475a}
 .button.disclosure{margin-bottom:14rpx;border:1px dashed #d9cfb9;width:100%}
 .library-brand-scroll{white-space:nowrap;margin:13rpx 0}
@@ -657,8 +658,6 @@ SOFTWARE.
 .drink-editor .entry-core{column-gap:14rpx}
 
 .drink-editor .entry-core .field{margin-bottom:9rpx}
-.drink-editor .record-style-options{margin:2rpx 0 5rpx}
-.drink-editor .record-style-options .button{min-height:45rpx;padding-block:2rpx;font-size:20rpx}
 .drink-editor .recipe-disclosure,.drink-editor .identity-disclosure{border-top:1rpx solid var(--line);border-radius:0;padding-inline:0}
 .drink-editor .entry-reference{border:0;padding:7rpx 0 13rpx}
 .drink-editor .entry-actions .primary{min-height:82rpx;border-radius:23rpx}
@@ -709,8 +708,7 @@ SOFTWARE.
 .stats-panel .stat-totals:not(.nutrition-totals)>view{padding:10rpx 14rpx;border-radius:14rpx;background:var(--wash)}
 .stats-panel .scope-totals>view{border:0;border-radius:0;background:transparent;padding:6rpx 0}
 .stats-panel .period-navigation{margin:0;background:transparent}
-.water-panel .water-chips{grid-template-columns:repeat(5,minmax(0,1fr));gap:8rpx}
-.water-panel .water-chips .button.outline{min-height:79rpx;border-color:var(--line);font-size:23rpx}
+.water-panel .water-chips .button.outline{min-height:max(44px,86rpx);border-color:var(--line);border-radius:21rpx;font-size:max(13px,25rpx);font-variant-numeric:tabular-nums}
 .water-panel .water-chips .button[aria-pressed=true]{background:var(--water-soft);border-color:var(--water-ink);color:var(--water-ink)}
 .water-panel .water-submit{width:100%;min-height:86rpx;background:#286873;border:0;margin-top:9rpx;color:#fff;border-radius:23rpx;gap:14rpx}
 .water-panel .water-submit text{font-size:23rpx}
@@ -838,7 +836,7 @@ SOFTWARE.
 .home-cup-mark::before{content:"";position:absolute;top:-9rpx;right:4rpx;height:8rpx;border-left:2rpx solid currentColor;transform:rotate(23deg)}
 .home-cup-mark::after{content:"";position:absolute;bottom:3rpx;left:3rpx;width:3rpx;height:3rpx;border-radius:50%;background:currentColor;box-shadow:6rpx 0 currentColor}
 .reference-tools,.calendar-sharing{display:flex;align-items:center;gap:3rpx}
-.reference-tools>.button,.calendar-sharing .more-calendar{min-height:78rpx;width:71rpx;padding:0;color:var(--date-accent)}
+.reference-tools>.button,.calendar-sharing .more-calendar{min-height:44px;width:44px;padding:0;color:var(--date-accent)}
 .reference-tools .summary-search{display:flex;align-items:center;gap:5rpx;width:auto;padding:0 8rpx;font-size:23rpx;font-weight:650}
 .ref-symbol{height:29rpx;width:29rpx;border:3rpx solid currentColor;position:relative;box-sizing:border-box}
 .ref-search{border-radius:50%;width:25rpx;height:25rpx;margin-right:6rpx}
@@ -919,11 +917,11 @@ SOFTWARE.
   position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:5rpx;width:100%;min-width:0;min-height:44px;height:max(44px,100rpx);margin:0;padding:0 2rpx;
   box-sizing:border-box;overflow:visible;border:0;border-radius:24rpx;background:none;color:var(--chrome);
-  font-size:clamp(10px,2.9vw,13px);font-weight:600;line-height:1;
+  font-size:clamp(11px,3.1vw,13px);font-weight:600;line-height:1;
   transition:color .35s var(--ux-ease);
 }
 .journal-navigation .nav-glyph{display:grid;place-items:center;flex:none;width:42rpx;height:42rpx}
-.nav-label{display:block;max-width:100%;line-height:25rpx;white-space:nowrap}
+.nav-label{display:block;max-width:100%;line-height:max(14px,27rpx);white-space:nowrap}
 .journal-navigation .nav-item.is-current{color:var(--mark);font-weight:720}
 .journal-navigation .nav-add{
   height:calc(max(44px,100rpx) + 36rpx);margin-top:-36rpx;padding-top:36rpx;
@@ -963,7 +961,7 @@ SOFTWARE.
 .drink-editor.mode-brand,.drink-editor.mode-drink{margin-top:0}
 .drink-editor.mode-brand .entry-heading,.drink-editor.mode-drink .entry-heading{min-height:92rpx;margin:0;padding:0;border:0;background:var(--dock-base);color:var(--ink)}
 .drink-editor.mode-brand .entry-heading .heading,.drink-editor.mode-drink .entry-heading .heading{flex:1;font-size:35rpx;text-align:center;margin-inline:100rpx;color:inherit;letter-spacing:0}
-.drink-editor.mode-brand .entry-close,.drink-editor.mode-drink .entry-close{position:absolute;right:0;background:var(--wash);color:var(--ink);border-radius:50%;font-size:36rpx;width:66rpx;height:66rpx;min-height:66rpx;border:none}
+.drink-editor.mode-brand .entry-close,.drink-editor.mode-drink .entry-close{position:absolute;right:0;background:var(--wash);color:var(--ink);border-radius:50%;font-size:36rpx;width:44px;height:44px;min-height:44px;border:none}
 .drink-editor.mode-brand .entry-back,.drink-editor.mode-drink .entry-back{position:absolute;left:0;color:var(--mark);font-size:26rpx;padding:0;min-height:82rpx}
 .drink-editor.mode-brand .entry-owner-field{margin-top:18rpx}
 .drink-editor.mode-brand .entry-owner-field>.label,.drink-editor .cup-title{display:flex;justify-content:space-between;align-items:center}
@@ -984,7 +982,15 @@ SOFTWARE.
 .drink-editor.mode-brand .recent-copy text{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .drink-editor.mode-brand .recent-copy{width:100%}
 .drink-editor.mode-brand .recent-choices{border:0;margin-top:9rpx}
-.drink-editor .drink-list{grid-template-columns:repeat(3,minmax(0,1fr));gap:14rpx;margin:22rpx 0}
+.drink-editor .drink-list{grid-template-columns:repeat(3,minmax(0,1fr));gap:15rpx;margin:18rpx 0}
+.drink-editor .photo-menu .drink-option{position:relative;align-content:start;grid-template-rows:126rpx auto;row-gap:11rpx}
+.drink-editor .photo-menu .art-caption{position:absolute;top:10rpx;left:10rpx;max-width:85%;border-radius:11rpx;background:var(--wash);padding:4rpx 8rpx;font-size:max(10px,18rpx);font-weight:500;color:var(--chrome);line-height:1.25}
+.drink-editor .photo-menu .drink-option .product-art{height:126rpx;width:126rpx}
+.drink-editor .photo-menu .drink-name{font-size:max(13px,24rpx);font-weight:600;line-height:1.35;padding:0}
+.drink-editor .rating-buttons{display:flex;flex-wrap:wrap;gap:8rpx}
+.drink-editor .rating-choice{display:flex;align-items:center;justify-content:center;line-height:1;border-radius:20rpx;transition:background-color .18s ease-out,transform .18s ease-out}
+.drink-editor .rating-choice:active{transform:scale(.94)}
+@media(prefers-reduced-motion:reduce){.drink-editor .rating-choice{transition:none}.drink-editor .rating-choice:active{transform:none}}
 .drink-editor .drink-option{justify-items:center;text-align:center;min-height:125rpx;background:var(--sheet);border-radius:24rpx;padding:15rpx 9rpx}
 .drink-editor .drink-option .product-art{width:118rpx;max-width:100%;height:118rpx;padding:0;border-radius:16rpx;background:transparent}
 .drink-editor .drink-option .product-art image{padding:0}
@@ -1001,12 +1007,12 @@ SOFTWARE.
 .drink-editor.mode-details .entry-heading{background:var(--dock-base);border:0}
 .drink-editor .entry-heading.confirm-heading{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);min-height:92rpx;gap:6rpx}
 .confirm-heading .entry-back{justify-self:start}
-.confirm-heading .entry-close{justify-self:end}
+.confirm-heading .entry-close{justify-self:end;min-height:44px;min-width:44px}
 .drink-editor .confirm-heading .heading{font-size:34rpx;letter-spacing:0}
 .drink-editor .confirm-heading .button.plain{font-size:23rpx;white-space:normal;padding:0}
 .drink-editor .quick-tags{margin:10rpx 0 20rpx}
 .drink-editor .quick-tags .quick-row{gap:10rpx;margin-bottom:12rpx}
-.drink-editor .quick-row .button{min-height:66rpx;padding:0 15rpx;font-size:23rpx;border-radius:18rpx}
+.drink-editor .quick-row .button{min-height:44px;min-width:40px;padding:0 14rpx;font-size:max(13px,24rpx);border-radius:19rpx}
 .shell:not(.theme-night):not(.has-custom-app) .drink-editor .quick-row .filter:not(.selected),.drink-editor .quick-row .filter:not(.selected){border-color:transparent;background:var(--sheet);font-weight:500}
 .drink-editor .quick-row .filter.selected{border-color:transparent;background:var(--soft-mark);color:var(--mark);font-weight:700}
 .drink-editor.mode-details .button.disclosure{min-height:85rpx;display:flex;justify-content:space-between;align-items:center;margin:0;border:0;border-top:1rpx solid var(--line);border-radius:0;padding:0;color:var(--ink)}
@@ -1063,6 +1069,8 @@ SOFTWARE.
 .glyph-cup::before{width:17rpx;height:21rpx;border-radius:3rpx 3rpx 7rpx 7rpx}
 .glyph-cup::after{width:22rpx;top:11rpx;border-top:2rpx solid}
 .glyph-water::before{width:15rpx;height:21rpx;border-radius:60% 35% 50% 48%;transform:rotate(34deg)}
+.glyph-calendar::before{height:21rpx;border-radius:5rpx}
+.glyph-calendar::after{width:20rpx;height:6rpx;border-top:2rpx solid;border-bottom:2rpx dotted}
 .glyph-display::after{width:12rpx;top:34rpx;border-top:2rpx solid}
 .glyph-guide::before{height:20rpx;border-radius:4rpx}
 .glyph-guide::after{height:18rpx;border-left:2rpx solid}
@@ -1150,7 +1158,7 @@ SOFTWARE.
 .no-brand-mark{background:var(--wash);color:var(--mark)}
 .catalog-index{display:block;width:100%;white-space:nowrap;border-bottom:1rpx solid var(--line);margin:9rpx 0 12rpx}
 .catalog-index-list{display:inline-flex;gap:4rpx;padding:3rpx 0}
-.catalog-index-list .button{min-width:54rpx;min-height:69rpx;padding:0 14rpx;font-size:21rpx;color:var(--chrome);border-radius:15rpx}
+.catalog-index-list .button{min-width:40px;min-height:44px;padding:0 14rpx;font-size:21rpx;color:var(--chrome);border-radius:15rpx}
 .catalog-index-list .selected{background:var(--wash);color:var(--mark);font-weight:750}
 .catalog-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:max-content;align-content:start;gap:10rpx}
 .catalog-grid .brand-mark{width:65rpx;height:65rpx;border-radius:50%;overflow:hidden}
@@ -1163,7 +1171,7 @@ SOFTWARE.
 .brand-picker .recent-choices{margin:15rpx 0 12rpx}
 .drink-editor .brand-picker .recent-list{white-space:nowrap;margin:0;width:100%}
 .picker-shortcuts{display:flex;gap:5rpx;justify-content:space-between;border-block-end:1rpx solid var(--line)}
-.picker-shortcuts .button{min-width:0;min-height:78rpx;gap:8rpx;padding:0 8rpx;color:var(--mark);white-space:normal;font-size:23rpx}
+.picker-shortcuts .button{min-width:0;min-height:44px;gap:8rpx;padding:0 8rpx;color:var(--mark);white-space:normal;font-size:23rpx}
 .picker-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:14rpx 9rpx}
 .picker-grid .brand-tile .brand-mark{width:78rpx;height:78rpx;border:0;background:#fff}
 .picker-grid .brand-tile{display:flex;flex-direction:column;justify-content:flex-start;min-height:132rpx;gap:10rpx;padding:11rpx 2rpx;color:inherit;font-size:22rpx;line-height:1.2;white-space:normal}
@@ -1219,14 +1227,18 @@ SOFTWARE.
 .library-search .search-cancel{font-size:23rpx;color:var(--mark);white-space:nowrap}
 
 .brand-manager .heading,.directory-panel .heading{font-size:42rpx;margin:0 0 13rpx}
-.brand-manager-row{display:grid;grid-template-columns:minmax(0,1fr) 84rpx 178rpx;align-items:center;gap:6rpx;min-height:94rpx;border-bottom:1rpx solid var(--line)}
-.manager-columns{min-height:60rpx;color:var(--chrome);font-size:20rpx}
+.brand-manager-row{display:grid;grid-template-columns:minmax(0,1fr) max(55px,108rpx) max(50px,98rpx);align-items:center;gap:10rpx;min-height:max(56px,108rpx);border-bottom:1rpx solid var(--line)}
+.manager-columns{min-height:64rpx;color:var(--chrome);font-size:max(12px,22rpx)}
 .manager-columns text:nth-child(n+2){text-align:center}
 .manager-name{display:flex;gap:14rpx;align-items:center;min-width:0;font-size:25rpx}
 .manager-name text{overflow-wrap:anywhere}
-.brand-manager-row .manager-toggle,.brand-manager-row .manager-action{width:100%;min-width:0;min-height:78rpx;padding:0}
-.manager-actions{display:flex;justify-content:flex-end}
-.manager-actions .manager-action{max-width:58rpx;color:var(--chrome)}
+.manager-name .manager-custom{margin-left:10rpx;font-size:21rpx;color:var(--mark)}
+.manager-action .manager-rank{font-size:22rpx;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.add-by-query{width:100%;padding:16rpx;overflow-wrap:anywhere;white-space:normal}
+.interval-note{margin-top:12rpx;font-size:22rpx;line-height:1.5}
+.brand-manager-row .manager-toggle,.brand-manager-row .manager-action{width:100%;min-width:0;min-height:44px;padding:0}
+.brand-manager-row .manager-action{color:var(--mark);letter-spacing:3rpx;font-size:22rpx;border-radius:18rpx}
+.brand-manager-row .manager-action:active{background:var(--wash)}
 .manager-toggle .u433-sw{position:relative;width:60rpx;height:36rpx;border-radius:50rpx;background:var(--wash);box-shadow:inset 0 0 0 2rpx var(--line);transition:background-color .3s ease}
 .manager-toggle .u433-sw::after{content:"";position:absolute;left:4rpx;top:4rpx;width:28rpx;height:28rpx;border-radius:50%;background:#fff;box-shadow:0 1rpx 4rpx #0003;transition:transform .55s cubic-bezier(.3,1.5,.5,1),width .3s cubic-bezier(.3,1.5,.5,1)}
 .manager-toggle .enabled{background:var(--mark);box-shadow:none}
@@ -1241,7 +1253,7 @@ SOFTWARE.
 .directory-panel .directory-gallery{margin:0;padding:0;gap:11rpx}
 .directory-panel .directory-brand{min-height:163rpx;justify-content:center;align-content:start;gap:4rpx;padding:13rpx 7rpx;background:var(--wash);border:1rpx solid var(--line);border-radius:18rpx;white-space:normal;text-align:center}
 .directory-panel .directory-brand .directory-name{font-size:23rpx;line-height:1.23}
-.directory-panel .directory-brand .muted{font-weight:500;font-size:19rpx}
+.directory-panel .directory-brand .muted{font-weight:500;font-size:max(11px,21rpx)}
 .directory-menu-head{padding:6rpx 0 14rpx;margin:0}
 .directory-menu-head .heading{margin:0}
 .directory-menu-head .brand-mark{border-radius:50%;overflow:hidden}
@@ -1268,3 +1280,28 @@ SOFTWARE.
 .u090 .u090-go:active{transform:scale(.97)}
 .u090 .u090-go[disabled]{opacity:.55}
 @media (prefers-reduced-motion:reduce){.u090 .u090-L,.u090 .u090-R,.u090 .u090-go{animation:none;transition:none}}
+
+.u439{--u439-light:rgba(255,255,255,.75);--u439-fill:var(--line,#e9dfcd);--u439-text:var(--chrome,#6c604f)}
+.u439-sk{pointer-events:none;opacity:.58}
+.u439-bone,.u439-day{display:block;border-radius:7px;background:var(--u439-fill)}
+.u439-bone,.u439-month::after{background-image:linear-gradient(100deg,transparent 30%,var(--u439-light) 50%,transparent 70%);background-size:220% 100%;background-repeat:no-repeat;animation:u439-sh 1.25s ease-in-out infinite}
+@keyframes u439-sh{from{background-position:130% 0}to{background-position:-30% 0}}
+.u439-date{width:43%;height:34px;border-radius:20px;margin:9px auto}
+.u439-people{height:38px;border-radius:20px;margin:9px 0 22px}
+.u439-month{position:relative;isolation:isolate}
+.u439-month::after{content:"";position:absolute;inset:0;pointer-events:none}
+.u439-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:5px 0}
+.u439-day{aspect-ratio:1.08;border-radius:13px}
+.u439-note{display:block;color:var(--u439-text);margin:24px 0;text-align:center;font-size:13px;animation:u439-wait .15s .5s both}
+@keyframes u439-wait{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.u439-bone,.u439-month::after,.u439-note{animation:none}.u439-month::after{content:none}.u439-bone{background-image:none}}
+
+.opening{padding-top:22rpx}
+.opening .window-scene{background:#f1e0c5}
+.theme-night .u439{--u439-light:rgba(255,255,255,.07)}
+.u439-cover{height:64px;border-radius:13px}
+.u439-row{display:flex;align-items:center;gap:16px;margin:22px 12px}
+.u439-avatar{width:40px;height:40px;border-radius:50%}
+.u439-copy{flex:1}
+.u439-title{width:58%;height:15px}
+.u439-meta{width:32%;height:11px;margin-top:8px}

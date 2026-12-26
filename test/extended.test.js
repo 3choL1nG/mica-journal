@@ -352,3 +352,25 @@ test('custom cup photos follow template access and remain on shared saved record
   deleteTemplate(db, 'a', template.id);
   assert.equal(Buffer.from(getDrinkPicture(db, record.pictureId, 'b').image).toString('base64'), png);
 });
+
+test('regional nutrition keeps exact cups, sugar, temperature and generic artwork together', () => {
+  const tea = verifiedMenu.filter(({ brand }) => brand === '清心福全');
+  const servings = tea.flatMap((item) => item.servings);
+  assert.ok(tea.length >= 46 && servings.length >= 80);
+  for (const item of tea) {
+    assert.ok(item.archive && !item.imageSource && !item.art);
+    assert.equal(productPictureLabel(item), '示意图');
+    for (const ref of item.servings) {
+      const [, temperature, sweetness] = ref.recipe.split('/');
+      const record = { cup: ref.cup, temperature, sweetness };
+      assert.equal(matchesNutritionRecipe(record, ref), true);
+      for (const changes of [{ temperature: '' }, { sweetness: '' }, { volume: 300 }, { toppings: '珍珠' },
+        { cup: '小杯' }, { temperature: sweetness, sweetness: temperature }]) {
+        assert.equal(matchesNutritionRecipe({ ...record, ...changes }, ref), false);
+      }
+    }
+  }
+  const lemon = tea.find((item) => item.drinkName === '柠檬绿茶');
+  assert.deepEqual(lemon.servings.map(({ cup, sugar, energy }) => [cup, sugar, energy]),
+    [['大杯', 47, 202], ['中杯', 31, 133]]);
+});

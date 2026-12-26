@@ -172,6 +172,12 @@
   function matchesNutritionRecipe(record, reference) {
     const recipe = reference.recipe.split('/');
     const temperature = (record.temperature ?? '').trim().replace(/饮$/, '');
+    if (reference.exactRecipe) {
+      const [, requiredTemperature, requiredSweetness] = recipe;
+      return record.cup === reference.cup && temperature === requiredTemperature &&
+        record.sweetness?.trim() === requiredSweetness && !record.toppings?.trim() &&
+        (reference.volume == null ? record.volume == null || record.volume === '' : Number(record.volume) === reference.volume);
+    }
     return Boolean(reference.cup) && record.cup === reference.cup && (!temperature || recipe.includes(temperature)) &&
       (reference.volume == null || Number(record.volume) === reference.volume) &&
       (!record.sweetness?.trim() || recipe.includes(record.sweetness.trim())) &&

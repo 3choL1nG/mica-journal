@@ -10,6 +10,33 @@ function createClient(platform, origin) {
   try { token = platform.getStorageSync(tokenKey); } catch { token = ''; }
   let member, onMemberChange, pendingLogin, generation = 0, closing = false;
   let locale = 'zh-CN';
+  let menu, pendingMenu, launch;
+  const menuKey = 'mica:public-menu:v1:' + origin;
+  const sessionPath = '/session?include=month';
+
+  // Only the two fields covered by publicVersion can survive an account switch.
+  function publicMenu(data) {
+    if (!data || typeof data.publicVersion !== 'string' || !data.publicVersion ||
+        !Array.isArray(data.brands) || !data.brands.length || !Array.isArray(data.products) || !data.products.length) return;
+    return { brands: data.brands, products: data.products, publicVersion: data.publicVersion };
+  }
+  function restoreMenu() {
+    if (menu || !platform.getStorage) return menu;
+    if (!pendingMenu) pendingMenu = new Promise(resolve => {
+      try {
+        platform.getStorage({ key: menuKey,
+          success({ data }) { menu ??= publicMenu(data); resolve(menu); },
+          fail() { resolve(); }
+        });
+      } catch { resolve(); }
+    });
+    return pendingMenu;
+  }
+  function saveMenu(data) {
+    menu = publicMenu(data);
+    if (!menu) return;
+    try { platform.setStorage?.({ key: menuKey, data: menu, fail() {} }); } catch { /* Optional public cache. */ }
+  }
 
   function setToken(next) {
     token = next;
@@ -40,7 +67,7 @@ function createClient(platform, origin) {
     if (closing || attempt !== generation) throw Object.assign(new Error(''), { stale: true });
   }
 
-  function authenticate(attempt, bindingCode) {
+  function authenticate(attempt, bindingCode, wantMonth = false) {
     if (!pendingLogin) {
       const login = new Promise((resolve, reject) => platform.login({
         success(result) {
@@ -51,7 +78,7 @@ function createClient(platform, origin) {
       }))
         .then((code) => {
           active(attempt);
-          return send('/wechat', 'POST', bindingCode ? { code, bindingCode } : { code });
+          return send('/wechat', 'POST', { code, ...(bindingCode && { bindingCode }), ...(wantMonth && { include: 'month' }) });
         })
         .then((result) => {
           active(attempt);
@@ -64,6 +91,7 @@ function createClient(platform, origin) {
             onMemberChange?.();
             active(attempt);
           }
+          if (result.session?.user?.id === member && result.session.month) return result.session;
         })
         .finally(() => { if (pendingLogin === login) pendingLogin = null; });
       pendingLogin = login;
@@ -71,11 +99,11 @@ function createClient(platform, origin) {
     return pendingLogin;
   }
 
-  async function withSession(doRequest) {
-    const attempt = generation;
+  async function withSession(doRequest, wantMonth = false, attempt = generation) {
     active(attempt);
-    if (!token) await authenticate(attempt);
+    const initial = !token && await authenticate(attempt, null, wantMonth);
     active(attempt);
+    if (wantMonth && initial) return initial;
     const attemptedToken = token;
     try {
       const result = await doRequest();
@@ -85,8 +113,9 @@ function createClient(platform, origin) {
       active(attempt);
       if (error.status !== 401) throw error;
       if (token === attemptedToken) setToken('');
-      if (!token) await authenticate(attempt);
+      const renewed = !token && await authenticate(attempt, null, wantMonth);
       active(attempt);
+      if (wantMonth && renewed) return renewed;
       const result = await doRequest();
       active(attempt);
       return result;
@@ -96,11 +125,41 @@ function createClient(platform, origin) {
   return {
     assetOrigin: origin,
     setLocale(value) { locale = value; },
-    bindWechat(code) { return authenticate(generation, code); },
+    bindWechat(code) { return authenticate(generation, code, true); },
+    primeSession() {
+      if (launch || closing) return;
+      const started = Date.now();
+      const ready = withSession(() => send(sessionPath), true).then(data => ({ data }), error => ({ error }));
+      launch = { started, ready };
+    },
     onMemberChange(handler) { onMemberChange = handler; },
     async request(path, method = 'GET', payload) {
-      const result = await withSession(() => send(path, method, payload));
+      const mobile = method === 'GET' && path.startsWith('/catalog?') && /[?&]view=mobile(&|$)/.test(path);
+      const attempt = generation;
+      const initial = method === 'GET' && path === sessionPath;
+      const preload = initial && launch;
+      if (initial) launch = null;
+      const known = mobile && (menu || await restoreMenu());
+      const url = known ? path + '&known=' + encodeURIComponent(known.publicVersion) : path;
+      let result;
+      if (preload && Date.now() - preload.started < 5000) {
+        const response = await preload.ready;
+        active(attempt);
+        if (response.error) throw response.error;
+        result = response.data;
+      } else {
+        result = await withSession(() => send(url, method, payload), initial, attempt);
+      }
+      active(attempt);
       if (path.split('?')[0] === '/session') member = result.user.id;
+      if (mobile && result.publicVersion) {
+        if (result.brands && result.products) saveMenu(result);
+        else if (known && known.publicVersion === result.publicVersion) return { ...result, ...known };
+        else {
+          result = await withSession(() => send(path), false, attempt);
+          saveMenu(result);
+        }
+      }
       return result;
     },
     download(path) {
@@ -116,6 +175,7 @@ function createClient(platform, origin) {
     async logout() {
       generation++;
       pendingLogin = null;
+      launch = null;
       closing = true;
       try {
         if (token) {

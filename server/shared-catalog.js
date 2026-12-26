@@ -12,7 +12,7 @@ const searchKey = (value) => value.normalize('NFKC').trim().toLowerCase();
 const productKey = (brand, drinkName) => JSON.stringify([searchKey(brand), searchKey(drinkName)]);
 const variantsByProduct = new Map(builtInProducts.map(({ brand, drinkName, variants }) => [productKey(brand, drinkName), variants]));
 const builtIn = {
-  revision: '2026-12-16.1',
+  revision: '2026-12-26.2',
   entries: [...new Map([
     ['sb-latte', '星巴克', '拿铁', '咖啡', latte],
     ['sb-americano', '星巴克', '美式咖啡', '咖啡', 'https://www.starbucks.com.cn/menu/beverages/espresso/caffe-americano/'],

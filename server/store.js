@@ -31,6 +31,8 @@ export class Fault extends Error {
 export function openStore(filename) {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(filename);
+  // Use the same Unicode and whitespace rules as saved names, including for notes and places.
+  db.function('history_key', { deterministic: true, directOnly: true }, key);
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
@@ -106,7 +108,18 @@ export function openStore(filename) {
       version TEXT NOT NULL, mime TEXT NOT NULL, image BLOB NOT NULL, PRIMARY KEY(owner,mode)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS calendar_records ON records(drink_date, drinker) WHERE deleted_at IS NULL;
+    CREATE INDEX IF NOT EXISTS history_records ON records(drink_date, created_at) WHERE deleted_at IS NULL;
     CREATE INDEX IF NOT EXISTS recent_records ON records(drinker, created_at) WHERE deleted_at IS NULL;
+    CREATE TABLE IF NOT EXISTS history_revision (
+      id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL
+    ) STRICT;
+    INSERT OR IGNORE INTO history_revision VALUES (1,0);
+    CREATE TRIGGER IF NOT EXISTS history_insert AFTER INSERT ON records
+      BEGIN UPDATE history_revision SET revision=revision+1; END;
+    CREATE TRIGGER IF NOT EXISTS history_update AFTER UPDATE ON records
+      BEGIN UPDATE history_revision SET revision=revision+1; END;
+    CREATE TRIGGER IF NOT EXISTS history_delete AFTER DELETE ON records
+      BEGIN UPDATE history_revision SET revision=revision+1; END;
   `);
   transaction(db, () => {
     const columns = new Set(db.prepare('PRAGMA table_info(records)').all().map(({ name }) => name));
@@ -385,19 +398,17 @@ function recordOf(row, details = JSON.parse(row.details ?? '{}')) {
   };
 }
 
-function remember(db, value) {
-  db.prepare(`
-    INSERT INTO personal_drinks VALUES (?,?,?,?,?)
-    ON CONFLICT (drinker,brand_key,name_key) DO UPDATE SET brand=excluded.brand,drink_name=excluded.drink_name
-  `).run(value.drinker, value.brandKey, value.nameKey, value.brand, value.drinkName);
-}
+const brandNames = new Map(brands.map(({ name }) => [key(name), name]));
+const drinkKey = (brandKey, nameKey) => JSON.stringify([brandKey, nameKey]);
+const stockNames = new Map(builtInProducts.map(({ brand, drinkName }) => [drinkKey(key(brand), key(drinkName)), drinkName]));
 
 function collectDrink(db, value) {
-  remember(db, value);
-  if (value.brand && !brands.some((item) => key(item.name) === value.brandKey)) {
+  db.prepare('INSERT INTO personal_drinks VALUES (?,?,?,?,?) ON CONFLICT(drinker,brand_key,name_key) DO NOTHING')
+    .run(value.drinker, value.brandKey, value.nameKey, value.brand, value.drinkName);
+  if (value.brand && !brandNames.has(value.brandKey)) {
     db.prepare('INSERT OR IGNORE INTO saved_brands VALUES (?,?,?,?)').run(randomUUID(), value.drinker, value.brand, value.brandKey);
   }
-  const stock = builtInProducts.some((item) => key(item.brand) === value.brandKey && key(item.drinkName) === value.nameKey);
+  const stock = stockNames.has(drinkKey(value.brandKey, value.nameKey));
   const collected = !stock && !db.prepare('SELECT 1 FROM templates WHERE owner=? AND brand_key=? AND name_key=?')
     .get(value.drinker, value.brandKey, value.nameKey);
   if (collected) writeTemplate(db, value.drinker, {
@@ -493,7 +504,7 @@ export function changeRecord(db, id, body) {
       value.nameKey, value.cup, value.amount, value.notes, JSON.stringify(value.details), id);
     if (previous.drinker !== value.drinker || previous.brand_key !== value.brandKey || previous.name_key !== value.nameKey) {
       collectDrink(db, value);
-    } else remember(db, value);
+    }
     if (photo) writePhotoBytes(db, id, photo);
     if (oldDetails.pictureId && oldDetails.pictureId !== value.details.pictureId) removeUnusedPicture(db, oldDetails.pictureId);
     return recordOf({ ...row, has_photo: Boolean(photo) || previous.has_photo, has_sticker: !photo && previous.has_sticker });
@@ -508,23 +519,29 @@ export function deleteRecord(db, id, version) {
 }
 
 export function restoreRecord(db, id) {
-  const row = db.prepare(`
-    UPDATE records SET deleted_at=NULL,version=version+1
-    WHERE id=? AND deleted_at>=? RETURNING *
-  `).get(id, Date.now() - 30 * dayMillis);
-  if (!row) throw new Error('找不到仍在 30 天恢复期内的已删记录。');
-  return recordOf(row);
+  return transaction(db, () => {
+    const result = db.prepare(`
+      UPDATE records SET deleted_at=NULL,version=version+1 WHERE id=? AND deleted_at>=?
+    `).run(id, Date.now() - 30 * dayMillis);
+    if (!result.changes) throw new Error('找不到仍在 30 天恢复期内的已删记录。');
+    return getRecord(db, id);
+  });
 }
 
-const builtInCatalogBrands = brands.map((brand) => [brand.name, {
+const builtInCatalogBrands = brands.map((brand) => ({
   ...brand, mark: brandDisplay(brand.name), initial: brandInitial(brand.name)
-}]);
+}));
+const compactBrands = builtInCatalogBrands.map(({ drinks, ...summary }) => summary);
 
-export function getCatalog(db, drinker, viewer = drinker, mobile = false) {
+// Only the bundled menu and marks are shared across member views.
+export const mobileCatalogVersion = createHash('sha256')
+  .update(JSON.stringify([builtInCatalogBrands, builtInProducts])).digest('hex').slice(0, 20);
+
+export function getCatalog(db, drinker, viewer = drinker, compact = false, { counts: includeCounts = !compact } = {}) {
   const personal = db.prepare(`
     SELECT brand, drink_name AS drinkName FROM personal_drinks WHERE drinker=? ORDER BY brand,drink_name
   `).all(drinker);
-  const counts = mobile ? null : new Map(db.prepare(`
+  const counts = !includeCounts ? null : new Map(db.prepare(`
     SELECT brand_key, COUNT(*) AS cups FROM records
     WHERE drinker=? AND deleted_at IS NULL GROUP BY brand_key
   `).all(drinker).map((row) => [row.brand_key, row.cups]));
@@ -534,7 +551,7 @@ export function getCatalog(db, drinker, viewer = drinker, mobile = false) {
     SELECT brand,drink_name AS drinkName,cup,brand_key,name_key FROM records
     WHERE drinker=? AND deleted_at IS NULL ORDER BY created_at DESC,rowid DESC
   `).iterate(drinker)) {
-    const id = JSON.stringify([row.brand_key, row.name_key]);
+    const id = drinkKey(row.brand_key, row.name_key);
     if (seen.has(id)) continue;
     seen.add(id);
     recent.push({ brand: row.brand, drinkName: row.drinkName, cup: row.cup });
@@ -548,23 +565,48 @@ export function getCatalog(db, drinker, viewer = drinker, mobile = false) {
       if (template.pictureId && !shared.has(template.pictureId)) delete template.pictureId;
     }
   }
-  const catalogBrands = new Map(builtInCatalogBrands);
-  for (const { id, name } of db.prepare('SELECT id,name FROM saved_brands WHERE owner=?').all(drinker)) {
-    catalogBrands.set(name, { id, name, drinks: [], mark: brandDisplay(name), initial: brandInitial(name) });
+  const ownBrands = new Map();
+  function addBrand(name, id) {
+    const normalized = key(name);
+    if (!brandNames.has(normalized) && !ownBrands.has(normalized)) {
+      ownBrands.set(normalized, { ...(id && { id }), name, mark: brandDisplay(name), initial: brandInitial(name) });
+    }
   }
-  for (const entry of [...personal, ...templates]) {
-    if (!catalogBrands.has(entry.brand)) catalogBrands.set(entry.brand, {
-      name: entry.brand, drinks: [], mark: brandDisplay(entry.brand), initial: brandInitial(entry.brand)
-    });
+  const displayName = normalized => brandNames.get(normalized) ?? ownBrands.get(normalized)?.name;
+  for (const { id, name } of db.prepare('SELECT id,name FROM saved_brands WHERE owner=?').all(drinker)) addBrand(name, id);
+  // Resolve spelling from the active shelf. Older records keep the user's original text.
+  const templateNames = new Map();
+  for (const entry of [...templates, ...personal]) {
+    const brandKey = key(entry.brand);
+    const id = drinkKey(brandKey, key(entry.drinkName));
+    addBrand(entry.brand);
+    entry.brand = displayName(brandKey);
+    entry.drinkName = stockNames.get(id) ?? templateNames.get(id) ?? entry.drinkName;
+    if (entry.id) {
+      templateNames.set(id, entry.drinkName);
+      if (entry.mark.title !== entry.brand) entry.mark = brandDisplay(entry.brand);
+    }
   }
-  const allBrands = [...catalogBrands.values()].map((item) => {
-    if (counts) return { ...item, count: counts.get(key(item.name)) ?? 0 };
-    const { drinks, ...summary } = item;
-    return summary;
-  });
-  return { brands: allBrands.slice(0, brands.length), personalBrands: allBrands.slice(brands.length),
-    products: builtInProducts, personal, recent, templates,
-    ...(mobile ? { shelf: getPreferences(db, drinker).brandShelf } : {}) };
+  for (const item of recent) {
+    const brandKey = key(item.brand);
+    const id = drinkKey(brandKey, key(item.drinkName));
+    item.brand = displayName(brandKey) ?? item.brand;
+    item.drinkName = stockNames.get(id) ?? templateNames.get(id) ?? item.drinkName;
+  }
+  const result = { products: builtInProducts, personal, recent, templates };
+  const personalBrands = [...ownBrands.values()];
+  if (!compact) {
+    const withCount = item => ({ ...item, count: counts.get(key(item.name)) ?? 0 });
+    return { ...result, brands: builtInCatalogBrands.map(withCount),
+      personalBrands: personalBrands.map(item => withCount({ ...item, drinks: [] })) };
+  }
+  if (counts) {
+    result.counts = Object.fromEntries([...counts].flatMap(([normalized, cups]) => {
+      const name = normalized ? displayName(normalized) : '';
+      return name === undefined ? [] : [[name, cups]];
+    }));
+  }
+  return { ...result, brands: compactBrands, personalBrands, shelf: getPreferences(db, drinker).brandShelf };
 }
 
 function updateShelfBrand(db, owner, previous, next) {
@@ -582,7 +624,7 @@ export function saveBrand(db, owner, body, id = null) {
     const earlier = id ? db.prepare('SELECT name,brand_key FROM saved_brands WHERE id=? AND owner=?').get(id, owner) : null;
     if (id && !earlier) throw new Fault(404, '找不到自己的这个品牌。');
     const next = key(name);
-    if (brands.some((item) => key(item.name) === next) || db.prepare(
+    if (brandNames.has(next) || db.prepare(
       'SELECT 1 FROM saved_brands WHERE owner=? AND brand_key=? AND id<>?'
     ).get(owner, next, id ?? '')) throw new Fault(409, '已存在同名品牌。');
     if (!earlier) {
@@ -654,7 +696,7 @@ export function getMonth(db, month, person = 'all', weekStart = 1) {
     const entries = byDate.get(row.drink_date) ?? [];
     entries.push(record);
     byDate.set(row.drink_date, entries);
-    const id = JSON.stringify([row.brand_key, row.name_key]);
+    const id = drinkKey(row.brand_key, row.name_key);
     const previous = tally.get(id) ?? { count: 0, drinkName: row.drink_name, brand: row.brand };
     previous.count += 1;
     tally.set(id, previous);
@@ -799,31 +841,78 @@ function analyticsRecords(db, start, end, person) {
   return db.prepare(`SELECT drinker,drink_date AS date,brand,drink_name AS drinkName,amount_cents AS amountCents,details
     FROM records WHERE deleted_at IS NULL AND drink_date BETWEEN ? AND ? AND (?='all' OR drinker=?)
     ORDER BY drink_date,created_at,rowid`).all(start, end, person, person)
-    .map(({ details, ...record }) => ({ ...record, ...JSON.parse(details) }));
+    .map(({ drinker, date, brand, drinkName, amountCents, details }) =>
+      ({ drinker, date, brand, drinkName, amountCents, ...JSON.parse(details) }));
 }
 
-export function getHistory(db, start, end, person, rawQuery, { cursor, paged, missing } = {}) {
+function historyPosition(db, cursor, revision) {
+  if (!cursor) return {};
+  const tuple = /^v1\.(\d+)\.(\d{4}-\d{2}-\d{2})\.(\d+)\.(\d+)$/.exec(cursor);
+  if (tuple) {
+    const [, at, date, created, position] = tuple;
+    if ([at, created, position].every((part) => Number.isSafeInteger(Number(part))) && Number(position) > 0) {
+      validateDate(date);
+      // A changed row may have crossed the page boundary in either direction.
+      return Number(at) === revision ? { date, created: Number(created), position: Number(position) } : { reset: true };
+    }
+  } else {
+    // A page already open during an upgrade may still carry a record ID.
+    const previous = db.prepare('SELECT drink_date AS date,created_at AS created,rowid AS position FROM records WHERE id=?').get(cursor);
+    if (previous) return previous;
+  }
+  throw new Fault(422, '无效的分页位置。');
+}
+
+export function getHistory(db, start, end, person, rawQuery, { cursor, paged, missing, total } = {}) {
   if (missing && !nutritionFields.includes(missing)) throw new Fault(422, '无效的营养指标。');
-  const after = cursor && db.prepare('SELECT drink_date,created_at,rowid AS position FROM records WHERE id=?').get(cursor);
-  if (cursor && !after) throw new Fault(422, '无效的分页位置。');
   const keyword = key(field({ rawQuery }, 'rawQuery', 80, '搜索词'));
   rangeLength(start, end, person);
-  const rows = db.prepare(`SELECT r.*, EXISTS(SELECT 1 FROM photos p WHERE p.record_id=r.id) AS has_photo,
-    EXISTS(SELECT 1 FROM stickers s WHERE s.record_id=r.id) AS has_sticker FROM records r WHERE deleted_at IS NULL AND drink_date BETWEEN ? AND ? AND (?='all' OR drinker=?)
-    AND (drink_date,created_at,r.rowid) < (?,?,?)
-    ORDER BY drink_date DESC,created_at DESC,r.rowid DESC`).iterate(start, end, person, person, after?.drink_date ?? end,
-      after?.created_at ?? Number.MAX_SAFE_INTEGER, after?.position ?? Number.MAX_SAFE_INTEGER);
-  const records = [];
-  let next;
-  for (const row of rows) {
-    const details = JSON.parse(row.details);
-    if (missing && details[missing] != null) continue;
-    if (keyword && !key([row.drink_name, row.brand, row.notes, details.place, details.category].filter(Boolean).join(' ')).includes(keyword)) continue;
-    if (paged && records.length === 40) return { records, next };
-    records.push(recordOf(row, details));
-    next = row.id;
+  const revision = paged || cursor ? db.prepare('SELECT revision FROM history_revision WHERE id=1').get().revision : null;
+  const after = historyPosition(db, cursor, revision);
+  const conditions = ['deleted_at IS NULL', 'drink_date>=?', "(?='all' OR drinker=?)"];
+  const params = [start, person, person];
+  if (missing) {
+    conditions.push('json_extract(details, ?) IS NULL');
+    params.push('$.' + missing);
   }
-  return { records };
+  if (keyword) {
+    conditions.push(`instr(history_key(concat_ws(' ', drink_name, brand, notes,
+      json_extract(details, '$.place'), json_extract(details, '$.category'))), ?) > 0`);
+    params.push(keyword);
+  }
+  function before(date, created, position) {
+    const where = conditions.join(' AND ');
+    // One upper bound lets SQLite seek to the cursor even within the same day.
+    if (!date || date > end) return { where: where + ' AND drink_date<=?', args: [...params, end] };
+    return { where: where + ' AND (drink_date,created_at,r.rowid)<(?,?,?)', args: [...params, date, created, position] };
+  }
+  const page = before(after.date, after.created, after.position);
+  const rows = db.prepare(`SELECT r.*, r.rowid AS position, EXISTS(SELECT 1 FROM photos p WHERE p.record_id=r.id) AS has_photo,
+    EXISTS(SELECT 1 FROM stickers s WHERE s.record_id=r.id) AS has_sticker FROM records r
+    WHERE ${page.where} ORDER BY drink_date DESC,created_at DESC,r.rowid DESC
+    ${paged ? 'LIMIT 41' : ''}`).iterate(...page.args);
+  const records = [];
+  const result = after.reset ? { records, reset: true } : { records };
+  let last;
+  for (const row of rows) {
+    if (paged && records.length === 40) {
+      result.next = ['v1', revision, last.drink_date, last.created_at, last.position].join('.');
+      break;
+    }
+    records.push(recordOf(row));
+    last = row;
+  }
+  if (total && (!cursor || after.reset)) {
+    result.total = records.length;
+    if (result.next) {
+      // Plain totals fit the calendar index. With a filter, only inspect the unseen tail.
+      const filtered = keyword || missing;
+      const count = filtered ? before(last.drink_date, last.created_at, last.position) : page;
+      const { n } = db.prepare(`SELECT COUNT(*) AS n FROM records r WHERE ${count.where}`).get(...count.args);
+      result.total = filtered ? records.length + n : n;
+    }
+  }
+  return result;
 }
 
 export function getStats(db, start, end, person, includeMembers = false) {
@@ -834,13 +923,20 @@ export function getStats(db, start, end, person, includeMembers = false) {
   const marks = new Map();
   const byDay = new Map(), byBrand = new Map(), byKind = new Map(), ranking = new Map(), places = new Map();
   const byHour = new Map(), weekHours = new Map();
-  const totalsForNutrition = () => Object.fromEntries(nutritionFields.map((name) => [name, { amount: 0, known: 0 }]));
+  function totalsForNutrition() {
+    const totals = {};
+    for (const name of nutritionFields) totals[name] = { amount: 0, known: 0 };
+    return totals;
+  }
   const nutrition = totalsForNutrition();
-  function accumulate(group, label, item) {
-    const entry = group.get(label) ?? { label, cups: 0, amountCents: 0, priced: 0 };
+  function accumulate(group, label, item, id = label) {
+    let entry = group.get(id);
+    if (!entry) {
+      entry = { label, cups: 0, amountCents: 0, priced: 0 };
+      group.set(id, entry);
+    }
     entry.cups++;
     addCharge(entry, item);
-    group.set(label, entry);
     return entry;
   }
   const aggregate = { cups: records.length, priced: 0, amountCents: 0 };
@@ -854,12 +950,18 @@ export function getStats(db, start, end, person, includeMembers = false) {
     }
     const day = accumulate(byDay, item.date, item);
     day.nutrition ??= totalsForNutrition();
-    if (!marks.has(item.brand)) marks.set(item.brand, brandDisplay(item.brand));
-    const mark = marks.get(item.brand);
-    accumulate(byBrand, item.brand || '未填品牌', item).mark = mark;
+    const brandKey = key(item.brand);
+    const id = drinkKey(brandKey, key(item.drinkName));
+    if (!marks.has(brandKey)) marks.set(brandKey, brandDisplay(brandNames.get(brandKey) ?? item.brand));
+    const mark = marks.get(brandKey);
+    const brand = brandKey ? mark.title : '';
+    accumulate(byBrand, brand || '未填品牌', item, brandKey).mark = mark;
     accumulate(byKind, item.category || '未分类', item);
-    const ranked = accumulate(ranking, [item.brand, item.drinkName].filter(Boolean).join(' · '), item);
-    Object.assign(ranked, { brand: item.brand, drinkName: item.drinkName, mark });
+    const ranked = accumulate(ranking, '', item, id);
+    if (ranked.cups === 1) {
+      const drinkName = stockNames.get(id) ?? item.drinkName;
+      Object.assign(ranked, { label: [brand, drinkName].filter(Boolean).join(' · '), brand, drinkName, mark });
+    }
     if (item.place) accumulate(places, item.place, item);
     if (item.time) {
       const hour = Number(item.time.slice(0, 2));
@@ -871,8 +973,9 @@ export function getStats(db, start, end, person, includeMembers = false) {
       slot.cups++;
       weekHours.set(key, slot);
     }
-    for (const [key, total] of Object.entries(nutrition)) {
+    for (const key of nutritionFields) {
       if (item[key] != null) {
+        const total = nutrition[key];
         total.amount += item[key];
         total.known++;
         day.nutrition[key].amount += item[key];
@@ -1199,20 +1302,25 @@ export function setSticker(db, id, body, remove = false) {
 export function listReminders(db, owner) {
   return db.prepare('SELECT id,date,clock,status,result FROM reminder_jobs WHERE owner=? ORDER BY date DESC LIMIT 14').all(owner);
 }
-export function queueReminder(db, owner, date, now = new Date()) {
+export function queueReminder(db, owner, date, now = new Date(), expectedClock) {
   validateDate(date);
-  const { reminderAt: clock } = getPreferences(db, owner);
-  if (!clock) throw new Fault(422, '请先保存喝水提醒时间。');
-  const openid = db.prepare('SELECT openid FROM members WHERE id=?').get(owner)?.openid;
-  if (!openid) throw new Fault(422, '微信身份尚未绑定。');
-  const due = +new Date(date + 'T' + clock + ':00+08:00');
-  if (due <= +now || due - +now > 7 * dayMillis) throw new Fault(422, '请选择未来 7 天内尚未到达的提醒时间。');
-  const result = db.prepare(`INSERT INTO reminder_jobs (id,owner,date,clock,due,status) VALUES (?,?,?,?,?,'pending')
-    ON CONFLICT(owner,date) DO UPDATE SET clock=excluded.clock,due=excluded.due,status='pending',result=''
-    WHERE reminder_jobs.status IN ('pending','cancelled','failed','expired')
-    RETURNING id,date,clock,status,result`).get(randomUUID(), owner, date, clock, due);
-  if (!result) throw new Fault(409, '这个日期的提醒已发送或正在发送。');
-  return result;
+  return transaction(db, () => {
+    const { reminderAt: clock } = getPreferences(db, owner);
+    if (expectedClock !== undefined && expectedClock !== clock) {
+      throw new Fault(409, '提醒时间已更改，请重新确认。', { code: 'REMINDER_CHANGED', reminderAt: clock });
+    }
+    if (!clock) throw new Fault(422, '请先保存喝水提醒时间。');
+    const openid = db.prepare('SELECT openid FROM members WHERE id=?').get(owner)?.openid;
+    if (!openid) throw new Fault(422, '微信身份尚未绑定。');
+    const due = +new Date(date + 'T' + clock + ':00+08:00');
+    if (due <= +now || due - +now > 7 * dayMillis) throw new Fault(422, '请选择未来 7 天内尚未到达的提醒时间。');
+    const result = db.prepare(`INSERT INTO reminder_jobs (id,owner,date,clock,due,status) VALUES (?,?,?,?,?,'pending')
+      ON CONFLICT(owner,date) DO UPDATE SET clock=excluded.clock,due=excluded.due,status='pending',result=''
+      WHERE reminder_jobs.status IN ('pending','cancelled','failed','expired')
+      RETURNING id,date,clock,status,result`).get(randomUUID(), owner, date, clock, due);
+    if (!result) throw new Fault(409, '这个日期的提醒已发送或正在发送。');
+    return result;
+  });
 }
 export function cancelReminder(db, owner, id) {
   if (!db.prepare("UPDATE reminder_jobs SET status='cancelled' WHERE id=? AND owner=? AND status='pending'").run(id, owner).changes) {

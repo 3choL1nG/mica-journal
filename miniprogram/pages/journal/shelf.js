@@ -1,5 +1,6 @@
 const { t } = require('../../lib/i18n');
 
+const managerBatch = 24;
 const emptyShelf = { hidden: [], order: [] };
 const popular = ['喜茶', '奈雪的茶', '霸王茶姬', '古茗', '瑞幸咖啡', '幸运咖', '库迪咖啡', '星巴克',
   '麦咖啡', '肯德基', 'M Stand', '柠季', '茶百道', '一点点', '蜜雪冰城', '甜啦啦'];
@@ -22,7 +23,7 @@ module.exports = {
   readMemberCatalog(person, force = false) {
     const cache = this.memberCatalogs ??= new Map();
     const hit = cache.get(person);
-    if (hit && (!hit.updated || (!force && Date.now() - hit.updated < 30_000))) return hit.pending;
+    if (!force && hit && (!hit.updated || Date.now() - hit.updated < 30_000)) return hit.pending;
     const entry = { updated: 0 };
     entry.pending = this.client.request('/catalog?person=' + encodeURIComponent(person) + '&view=mobile').then((catalog) => {
       entry.updated = Date.now();
@@ -48,6 +49,7 @@ module.exports = {
     if (!this.data.libraryOwn || !this.libraryIndex || this.data.busy) return;
     this.libraryTop = this.pageTop;
     const { hidden, order } = this.libraryIndex.catalog.shelf ?? emptyShelf;
+    this.managerLimit = managerBatch;
     this.brandManager = { hidden: [...hidden], order: orderedBrands(this.libraryIndex.names, order) };
     this.setData({ panel: 'brand-management', managerQuery: '', managerDirty: false, message: '' }, () => this.scrollEditor());
     this.paintBrandManagement();
@@ -56,13 +58,54 @@ module.exports = {
     if (!this.brandManager) return;
     const { order, hidden } = this.brandManager;
     const query = needle(this.data.managerQuery);
-    this.setData({ managerRows: order.flatMap((name, index) => {
+    const managerRows = [];
+    for (const [index, name] of order.entries()) {
       const { id, mark, aliases = [] } = this.libraryIndex.brands.get(name) ?? {};
-      if (query && ![name || t('无品牌'), ...aliases].some((label) => needle(label).includes(query))) return [];
-      return [{ name, mark, id, shown: !hidden.includes(name), first: index === 0, last: index === order.length - 1 }];
-    }) });
+      if (query && ![name || t('无品牌'), ...aliases].some((label) => needle(label).includes(query))) continue;
+      if (managerRows.length === this.managerLimit) return this.setData({ managerRows, managerHasMore: true });
+      managerRows.push({ name, mark, id, shown: !hidden.includes(name), position: index + 1 });
+    }
+    this.setData({ managerRows, managerHasMore: false });
+  },
+  moreManagedBrands() {
+    if (!this.data.managerHasMore || !this.brandManager) return;
+    this.managerLimit += managerBatch;
+    this.paintBrandManagement();
+  },
+  managedActions(event) {
+    const manager = this.brandManager;
+    if (this.data.busy || !manager) return;
+    const { brand } = event.currentTarget.dataset;
+    const index = manager.order.indexOf(brand);
+    const actions = [];
+    if (this.libraryIndex.brands.get(brand)?.id) actions.push(['编辑品牌', () => this.editLibraryBrand(event)]);
+    if (index > 0) {
+      actions.push(['置顶', () => this.moveManagedBrand(event, -index)]);
+      actions.push(['上移', () => this.moveManagedBrand(event, -1)]);
+    }
+    if (index >= 0 && index < manager.order.length - 1) actions.push(['下移', () => this.moveManagedBrand(event, 1)]);
+    if (index >= 0 && manager.order.length > 1) actions.push(['移动到指定位置', () => {
+      wx.showModal({ title: t('移动到指定位置'), editable: true, placeholderText: '1 – ' + manager.order.length,
+        success: ({ confirm, content }) => {
+          if (!confirm || this.brandManager !== manager || this.data.busy || this.data.panel !== 'brand-management') return;
+          const position = Number(content);
+          if (!Number.isInteger(position) || position < 1 || position > manager.order.length) {
+            return wx.showToast({ icon: 'none', title: t('请输入有效序号') });
+          }
+          this.moveManagedBrand(event, position - 1 - manager.order.indexOf(brand));
+        }
+      });
+    }]);
+    if (!actions.length) return;
+    wx.showActionSheet({
+      itemList: actions.map(([label]) => t(label)),
+      success: ({ tapIndex }) => {
+        if (manager === this.brandManager && this.data.panel === 'brand-management' && !this.data.busy) actions[tapIndex]?.[1]();
+      }
+    });
   },
   searchManagedBrands(event) {
+    this.managerLimit = managerBatch;
     this.setData({ managerQuery: event.detail.value });
     this.paintBrandManagement();
   },
@@ -75,13 +118,16 @@ module.exports = {
     this.setData({ managerDirty: true });
     this.paintBrandManagement();
   },
-  moveManagedBrand(event) {
-    if (!this.brandManager || this.data.busy || this.data.managerQuery.trim()) return;
+  moveManagedBrand(event, offset) {
+    if (!this.brandManager || this.data.busy) return;
     const { brand, delta } = event.currentTarget.dataset;
     const { order } = this.brandManager;
-    const from = order.indexOf(brand), to = from + Number(delta);
-    if (from < 0 || to < 0 || to >= order.length) return;
-    [order[from], order[to]] = [order[to], order[from]];
+    const from = order.indexOf(brand), to = from + (offset ?? Number(delta));
+    if (from < 0 || !Number.isInteger(to) || to === from || to < 0 || to >= order.length) return;
+    order.splice(from, 1);
+    order.splice(to, 0, brand);
+    if (to === this.managerLimit && !this.data.managerQuery) this.managerLimit += managerBatch;
+    if (to === 0) this.scrollEditor();
     this.setData({ managerDirty: true });
     this.paintBrandManagement();
   },
@@ -91,6 +137,7 @@ module.exports = {
     try {
       const { brandShelf } = await this.client.request('/preferences', 'PUT', { brandShelf: this.brandManager });
       this.libraryIndex.catalog.shelf = brandShelf;
+      this.libraryIndex.pinned = null;
       this.setData({ libraryBanner: this.bannerBrands(this.libraryIndex.brands, brandShelf) });
       this.invalidateMemberCatalog(this.data.user.id);
       this.returnFromBrandManagement();

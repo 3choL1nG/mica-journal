@@ -1,4 +1,6 @@
+import { gzip, constants as zlib } from 'node:zlib';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { readSharedCatalog, searchSharedCatalog } from './shared-catalog.js';
@@ -6,7 +8,7 @@ import { brandFiles } from './catalog.js';
 import { fileURLToPath } from 'node:url';
 import {
   Fault, listMembers, passwordLogin, claimWechatBinding, startSession, readSession, endSession,
-  sessionSeconds, today, getMonth, getCatalog, getRecord, createRecord, changeRecord, deleteRecord, getStats, getHistory, listTemplates, saveTemplate, deleteTemplate, getDrinkPicture,
+  sessionSeconds, today, getMonth, getCatalog, mobileCatalogVersion, getRecord, createRecord, changeRecord, deleteRecord, getStats, getHistory, listTemplates, saveTemplate, deleteTemplate, getDrinkPicture,
   getPreferences, savePreferences, getThemeBackground, getWater, saveWater, removeWater, getPhoto, savePhoto, deletePhoto,
   getWellness, getAnnual, listVessels, saveVessel, deleteVessel, getCalendarReminder, getSticker, setSticker,
   importTemplate, listReminders, queueReminder, cancelReminder, saveBrand, deleteBrand
@@ -103,16 +105,49 @@ export function makeServer({ db, origin, exchangeWx = null, catalogFile, reminde
     }
     return () => { if (username) attempts.delete(keys[1]); };
   }
+  function calendarFor(id, preferences, month, person) {
+    const view = getMonth(db, month, person, preferences.weekStart);
+    // Include both appearance and record/media changes when checking a resumed view.
+    view.viewVersion = createHash('sha256').update(JSON.stringify([id, person, preferences, view])).digest('hex').slice(0, 24);
+    return view;
+  }
+
+  function sessionFor(user, includeMonth) {
+    const date = today();
+    const preferences = getPreferences(db, user.id);
+    const month = includeMonth ? calendarFor(user.id, preferences, date.slice(0, 7), 'all') : null;
+    return { user, members: listMembers(db), today: date, preferences, ...(month && { month }) };
+  }
+
   return createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     res.setHeader('Cache-Control', 'no-store');
-    const reply = (status, payload) => {
-      if (status !== 204) res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.writeHead(status);
-      res.end(status === 204 ? undefined : JSON.stringify(payload));
+    const sendBody = (status, bytes, compress) => {
+      const finish = (body) => {
+        if (res.destroyed) return;
+        res.writeHead(status, { 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+      };
+      if (!compress || bytes.length < 2048) return finish(bytes);
+      res.setHeader('Vary', 'Accept-Encoding');
+      const accepts = (req.headers['accept-encoding'] || '').split(',').some((value) => {
+        const [name, quality] = value.trim().toLowerCase().split(';');
+        return name === 'gzip' && (!quality || Number(quality.trim().replace('q=', '')) > 0);
+      });
+      if (!accepts) return finish(bytes);
+      gzip(bytes, { level: zlib.Z_BEST_SPEED }, (error, compressed) => {
+        if (error || res.destroyed || compressed.length >= bytes.length) return finish(bytes);
+        res.setHeader('Content-Encoding', 'gzip');
+        finish(compressed);
+      });
+    };
+    const reply = (status, payload, compress = req.method === 'GET') => {
+      if (status === 204) return res.writeHead(status).end();
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return sendBody(status, Buffer.from(JSON.stringify(payload)), status === 200 && compress);
     };
     try {
       const { pathname, searchParams } = new URL(req.url, origin);
@@ -121,9 +156,17 @@ export function makeServer({ db, origin, exchangeWx = null, catalogFile, reminde
       const asset = assets.get(pathname);
       if (asset && (method === 'GET' || method === 'HEAD')) {
         const bytes = await readFile(fileURLToPath(new URL(asset[0], webRoot)));
-        const policy = /^\/assets\/(brands|drinks)\//.test(pathname) ? { 'Cache-Control': 'public, max-age=86400' } : {};
-        res.writeHead(200, { 'Content-Type': asset[1], 'Content-Length': bytes.length, ...policy });
-        return res.end(method === 'HEAD' ? undefined : bytes);
+        const textAsset = asset[1].startsWith('text/');
+        const etag = 'W/"' + createHash('sha256').update(bytes).digest('base64url') + '"';
+        res.setHeader('Content-Type', asset[1]);
+        res.setHeader('Cache-Control', textAsset ? 'public, no-cache' : 'public, max-age=86400');
+        res.setHeader('ETag', etag);
+        if (textAsset) res.setHeader('Vary', 'Accept-Encoding');
+        if (req.headers['if-none-match']?.split(',').some(tag => tag.trim() === etag || tag.trim() === '*')) {
+          res.writeHead(304);
+          return res.end();
+        }
+        return sendBody(200, bytes, textAsset);
       }
       const credentials = tokenFor(req);
       if (pathname !== '/api/wechat' && credentials.channel === 'web' &&
@@ -143,39 +186,54 @@ export function makeServer({ db, origin, exchangeWx = null, catalogFile, reminde
       if (pathname === '/api/wechat' && method === 'POST') {
         if (!exchangeWx) throw new Fault(503, '微信登录尚未配置。');
         limited(req, pathname);
-        const { code, bindingCode } = await bodyOf(req);
+        const { code, bindingCode, include } = await bodyOf(req);
         if (typeof code !== 'string' || !/^[\w-]{4,128}$/.test(code)) throw new Fault(422, '没有收到微信登录凭证。');
         const { member: user, state } = claimWechatBinding(db, await exchangeWx(code), bindingCode);
         if (state === 'required') throw new Fault(403, '请输入四位绑定码。', { bindingRequired: true });
         if (state === 'invalid') throw new Fault(403, '绑定码不正确，请重试。', { bindingRequired: true });
         if (state === 'exhausted') throw new Fault(403, '绑定码尝试次数已用完，请联系管理员。');
         if (!user) throw new Fault(403, '这个微信号还没有绑定喂喝奶茶吗。');
-        return reply(200, { token: startSession(db, user, 'mini'), user });
+        const session = include === 'month' ? sessionFor(user, true) : undefined;
+        return reply(200, { token: startSession(db, user, 'mini'), user, session }, !!session);
       }
       if (!pathname.startsWith('/api/')) throw new Fault(404, '找不到该页面。');
       const { token, channel } = credentials;
       const user = readSession(db, token, channel);
       if (!user) throw new Fault(401, '请先登录喂喝奶茶吗。');
+      const expectedMember = req.headers['x-mica-member'];
+      if (expectedMember !== undefined && expectedMember !== user.id) {
+        throw new Fault(409, '登录账号已切换，请确认当前账号后重试。', { code: 'MEMBER_CHANGED' });
+      }
       if (pathname === '/api/logout' && method === 'POST') {
         endSession(db, token);
         if (channel === 'web') res.setHeader('Set-Cookie', cookie('', 0));
         return reply(204);
       }
       if (pathname === '/api/session' && method === 'GET') {
-        const date = today();
-        const preferences = getPreferences(db, user.id);
-        const month = searchParams.get('include') === 'month' ? getMonth(db, date.slice(0, 7), 'all', preferences.weekStart) : null;
-        return reply(200, { user, members: listMembers(db), today: date, preferences, ...(month && { month }) });
+        return reply(200, sessionFor(user, searchParams.get('include') === 'month'));
       }
       if (pathname === '/api/month' && method === 'GET') {
         const preferences = getPreferences(db, user.id);
-        const month = getMonth(db, searchParams.get('month') ?? today().slice(0, 7), searchParams.get('person') ?? 'all', preferences.weekStart);
+        const month = calendarFor(user.id, preferences, searchParams.get('month') ?? today().slice(0, 7), searchParams.get('person') ?? 'all');
+        if (searchParams.get('known') === month.viewVersion) {
+          return reply(200, { unchanged: true, viewVersion: month.viewVersion });
+        }
         return reply(200, { ...month, preferences });
       }
       if (pathname === '/api/catalog' && method === 'GET') {
         const person = searchParams.get('person') ?? user.id;
         if (!listMembers(db).some((member) => member.id === person)) throw new Fault(422, '请选择有效的饮用者。');
-        return reply(200, getCatalog(db, person, user.id, searchParams.get('view') === 'mobile'));
+        const view = searchParams.get('view');
+        const compact = view === 'mobile' || view === 'compact';
+        const catalog = getCatalog(db, person, user.id, compact, { counts: view !== 'mobile' });
+        if (compact) {
+          catalog.publicVersion = mobileCatalogVersion;
+          if (searchParams.get('known') === mobileCatalogVersion) {
+            delete catalog.brands;
+            delete catalog.products;
+          }
+        }
+        return reply(200, catalog);
       }
       if (pathname === '/api/wellness' && method === 'GET') return reply(200, getWellness(db, user.id));
       if (pathname === '/api/annual' && method === 'GET') {
@@ -220,12 +278,13 @@ export function makeServer({ db, origin, exchangeWx = null, catalogFile, reminde
         return reply(200, { suggestion: null });
       }
       if (pathname === '/api/reminders' && method === 'GET') {
-        return reply(200, { templateId: channel === 'mini' ? reminder?.templateId ?? '' : '', reminders: listReminders(db, user.id) });
+        return reply(200, { templateId: channel === 'mini' ? reminder?.templateId ?? '' : '',
+          reminderAt: getPreferences(db, user.id).reminderAt, reminders: listReminders(db, user.id) });
       }
       if (pathname === '/api/reminders' && method === 'POST') {
         if (channel !== 'mini' || !reminder) throw new Fault(422, '当前环境未配置微信订阅提醒。');
-        const { date } = await bodyOf(req);
-        return reply(201, { reminder: queueReminder(db, user.id, date) });
+        const { date, expectedClock } = await bodyOf(req);
+        return reply(201, { reminder: queueReminder(db, user.id, date, new Date(), expectedClock) });
       }
       const reminderPath = /^\/api\/reminders\/([a-f0-9-]{36})$/.exec(pathname);
       if (reminderPath && method === 'DELETE') {
@@ -254,10 +313,14 @@ export function makeServer({ db, origin, exchangeWx = null, catalogFile, reminde
         return reply(204);
       }
       if (pathname === '/api/history' && method === 'GET') {
-        return reply(200, getHistory(db, searchParams.get('start'), searchParams.get('end'),
+        const history = getHistory(db, searchParams.get('start'), searchParams.get('end'),
           searchParams.get('person') ?? 'all', searchParams.get('q') ?? '', {
-            cursor: searchParams.get('cursor'), paged: searchParams.get('page') === '1', missing: searchParams.get('missing')
-          }));
+            total: searchParams.get('total') === '1', cursor: searchParams.get('cursor'), paged: searchParams.get('page') === '1', missing: searchParams.get('missing')
+          });
+        if (history.reset && searchParams.get('reset') !== '1') {
+          throw new Fault(409, '记录已更新，请刷新列表后继续。', { code: 'HISTORY_CHANGED' });
+        }
+        return reply(200, history);
       }
       if (pathname === '/api/stats' && method === 'GET') {
         return reply(200, getStats(db, searchParams.get('start'), searchParams.get('end'), searchParams.get('person') ?? 'all', searchParams.get('include') === 'members'));

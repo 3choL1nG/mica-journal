@@ -576,6 +576,7 @@ module.exports = {
   },
 
   reminderField(event) {
+    if (this.data.busy) return;
     this.setData({ [event.currentTarget.dataset.field]: event.detail.value });
   },
 
@@ -584,9 +585,14 @@ module.exports = {
     const current = () => this.data.panel === 'reminders' && this.reminderTicket === ticket && this.data.user?.id === owner;
     this.setData({ reminderState: 'loading' });
     try {
-      const { templateId, reminders } = await this.client.request('/reminders');
+      const { templateId, reminders, reminderAt } = await this.client.request('/reminders');
       if (!current()) return;
-      this.setData({ reminderState: 'ready', reminderTemplate: templateId, reminderJobs: reminders.map((item) => ({
+      const wasEditing = this.data.reminderAt !== (this.data.preferences.reminderAt || '');
+      const latest = reminderAt === undefined ? {} : {
+        preferences: { ...this.data.preferences, reminderAt },
+        reminderAt: wasEditing ? this.data.reminderAt : reminderAt
+      };
+      this.setData({ ...latest, reminderState: 'ready', reminderTemplate: templateId, reminderJobs: reminders.map((item) => ({
         ...item, label: stateLabels[item.status] ?? item.status
       })) });
     } catch (error) {
@@ -603,17 +609,22 @@ module.exports = {
   async applyReminderTime(reminderAt) {
     if (this.data.busy) return;
     const owner = this.data.user?.id;
+    this.reminderTicket = null;
     this.setData({ busy: true, message: '' });
     try {
       const preferences = await this.client.request('/preferences', 'PUT', { reminderAt });
       if (this.data.user?.id === owner) this.setData({ preferences, reminderAt: preferences.reminderAt,
         message: t(reminderAt ? '已保存提醒时间。' : '已关闭日常提醒。') });
     } catch (error) { if (this.data.user?.id === owner) this.report(error, false); }
-    finally { this.setData({ busy: false }); }
+    finally {
+      this.setData({ busy: false });
+      if (this.data.user?.id === owner && this.data.reminderState === 'loading') await this.readReminders();
+    }
   },
 
   async subscribeReminder() {
-    if (this.data.busy || !this.data.reminderTemplate) return;
+    if (this.data.busy || this.data.reminderState !== 'ready' || !this.data.reminderTemplate) return;
+    const owner = this.data.user?.id;
     const { reminderTemplate, reminderDate, reminderAt } = this.data;
     if (!reminderAt || reminderAt !== this.data.preferences.reminderAt) {
       return this.setData({ message: t('请先保存提醒时间。') });
@@ -623,11 +634,21 @@ module.exports = {
     this.setData({ busy: true });
     try {
       const subscribed = await call('requestSubscribeMessage', { tmplIds: [reminderTemplate] });
+      if (this.data.user?.id !== owner || this.data.panel !== 'reminders') return;
       if (subscribed[reminderTemplate] !== 'accept') return this.setData({ message: t('本次未同意微信通知。') });
-      await this.client.request('/reminders', 'POST', { date: reminderDate });
-      this.setData({ message: t('已排程这一次微信提醒。') });
+      const { reminder } = await this.client.request('/reminders', 'POST', { date: reminderDate, expectedClock: reminderAt });
+      if (this.data.user?.id !== owner) return;
+      this.setData({ message: t('已排程这一次微信提醒。') + ' ' + reminderDate + ' ' + reminder.clock });
       await this.readReminders();
-    } catch (error) { this.setData({ message: message(error, t('无法开启微信提醒。')) }); }
+    } catch (error) {
+      if (this.data.user?.id !== owner) return;
+      if (error.payload?.code === 'REMINDER_CHANGED') {
+        const reminderAt = error.payload.reminderAt || '';
+        this.setData({ reminderAt, preferences: { ...this.data.preferences, reminderAt } });
+        await this.readReminders();
+      }
+      this.setData({ message: message(error, t('无法开启微信提醒。')) });
+    }
     finally { this.setData({ busy: false }); }
   },
 

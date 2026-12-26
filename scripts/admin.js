@@ -96,6 +96,14 @@ try {
         } finally {
           if (existsSync(temporary)) rmSync(temporary);
         }
+      } else if (command === 'retention-report') {
+        const report = db.prepare(`
+          SELECT COUNT(*) AS expiredRecords, COUNT(p.record_id) AS photos, COUNT(s.record_id) AS stickers,
+            COALESCE(SUM(length(p.image)), 0) + COALESCE(SUM(length(s.image)), 0) AS mediaBytes
+          FROM records r LEFT JOIN photos p ON r.id=p.record_id LEFT JOIN stickers s ON r.id=s.record_id
+          WHERE r.deleted_at < ?
+        `).get(Date.now() - 30 * dayMillis);
+        console.log(JSON.stringify(report));
       } else if (command === 'deleted') {
         const rows = db.prepare(`
           SELECT id,drink_date AS date,drinker,deleted_at AS deletedAt FROM records
@@ -106,7 +114,7 @@ try {
         restoreRecord(db, argument ?? '');
         console.log('已恢复该条记录。');
       } else {
-        throw new Error('可用操作为 member、wechat-bind、wechat-bind-close、backup、deleted、restore-record、restore-backup。');
+        throw new Error('可用操作为 member、wechat-bind、wechat-bind-close、backup、retention-report、deleted、restore-record、restore-backup。');
       }
     } finally {
       db.close();
